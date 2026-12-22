@@ -21,7 +21,7 @@ def compile_app(src: Path, out: Path) -> None:
     _run(["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-target", TARGET, *sources, "-o", out])
 
 
-ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "cli.py", "ui.py", "appbuild.py")
+ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "cli.py", "ui.py", "appbuild.py")
 
 # The engine's launcher inside the app. It handles passwords, so it runs on Apple's Python in isolated mode: no
 # settings from the environment and no code from folders other apps can write to. (The puzzle solver, which never

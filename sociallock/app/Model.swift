@@ -36,6 +36,11 @@ final class AppModel: ObservableObject {
     @Published var resealing: String?
     @Published var showingCopies = false
     @Published var sealingSaved: String?
+    @Published var tab = "passwords"
+    @Published var phone: PhoneStatus?
+    @Published var phoneMaking = false
+    @Published var phoneInstalling = false
+    @Published var phonePasswordText: String?
     @Published var opened: [String: [OpenedAccount]] = [:]
 
     private var ticker: Timer?
@@ -370,7 +375,7 @@ final class AppModel: ObservableObject {
     var anySheetOpen: Bool {
         lockFlow != nil || addingMailbox || addingAccount || showingCopies || sealTextFor != nil
             || resealing != nil || sealingSaved != nil || relockVault != nil
-            || protecting != nil || recovering || merging
+            || protecting != nil || recovering || merging || phoneMaking || phoneInstalling
     }
 
     // MARK: actions

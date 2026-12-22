@@ -18,8 +18,10 @@ struct RootView: View {
                 ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !model.main.exists {
                 SetupView()
+            } else if model.tab == "iphone" {
+                PhoneView().toolbar { TabPicker() }
             } else {
-                HomeView()
+                HomeView().toolbar { TabPicker() }
             }
         }
         .frame(minWidth: 520, minHeight: 480)
@@ -50,6 +52,21 @@ struct RootView: View {
             Text("Every account comes off the list. Nothing is deleted: the sealed passwords move to an archive (and their copies are renamed \"older\"), and they still open on their dates. Saved, not sealed passwords stay where they are.")
         }
 
+    }
+}
+
+/// The window's parts, in the middle of the toolbar.
+struct TabPicker: ToolbarContent {
+    @EnvironmentObject var model: AppModel
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Picker("Section", selection: $model.tab) {
+                Text("Passwords").tag("passwords")
+                Text("iPhone").tag("iphone")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
     }
 }
 

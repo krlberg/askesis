@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from datetime import datetime
 
-from . import clipboard, core, plain
+from . import clipboard, core, phone, plain
 from .core import SocialLockError, TooEarly, Vault
 
 
@@ -260,6 +260,20 @@ def api(st: State, path: str, body: dict):
             for k in [k for k in st.pending if "/plain:" in k]:
                 del st.pending[k]
         return status(st)
+    if path == "phone":
+        return phone.status()
+    if path == "phone-ready":
+        phone.set_ready(body.get("on") is True)
+        return phone.status()
+    if path == "phone-make":
+        return phone.make([str(a) for a in body.get("apps") or []], str(body.get("sites") or ""), float(body["seconds"]),
+                          body.get("no_new_apps") is True)
+    if path == "phone-confirm":
+        return phone.confirm(str(body.get("id")))
+    if path == "phone-discard":
+        return phone.discard(str(body.get("id")))
+    if path == "phone-password":
+        return {"password": phone.removal_password(str(body.get("id")))}
     if path in NEEDS_UNLOCK and plain.state() == "locked":
         raise SocialLockError(plain.LOCKED)
     if path == "status":
@@ -582,5 +596,6 @@ def run_bridge(vault: Vault, wait: float = 180) -> None:
             out.write(text + "\n")
             out.flush()
     finally:
+        phone.stop_link()
         plain.lock()
         st.clear()

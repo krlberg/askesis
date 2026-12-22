@@ -93,7 +93,7 @@ def main():
             post("account", {"account": a, "login": "dummy_" + a})
         code, s = post("own-date", {"account": "reddit", "method": "drand", "days": 5})
         ok(code == 200 and s["accounts"]["reddit"]["method"] == "drand" and s["vaults"]["own-reddit"]["puzzle_days"] is None
-           and not (TMP / "store/vaults/own-reddit/puzzle.json").exists(), "date only: drand, no puzzle")
+           and not (TMP / "store/vaults/own-reddit/puzzle.json").exists(), f"date only: drand, no puzzle {s.get('error', '')}")
         code, r = post("own-date", {"account": "x", "method": "both", "days": 20, "puzzle_days": 5})
         ok(code == 400 and "shortcut" in r["error"], "both: a backup puzzle shorter than the date is refused")
         code, s = post("own-date", {"account": "x", "method": "both", "days": 5, "puzzle_days": 12})

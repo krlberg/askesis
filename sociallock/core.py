@@ -206,15 +206,23 @@ def tle_path() -> str:
 
 
 def _tle(args: List[str], data: bytes) -> bytes:
-    errors = []
-    for ep in ENDPOINTS:
-        r = subprocess.run([tle_path(), "-n", ep, "-c", CHAIN, *args], input=data, capture_output=True, timeout=60)
-        if r.returncode == 0:
-            return r.stdout
-        err = r.stderr.decode(errors="replace").strip()
-        if "too early" in err:
-            raise SocialLockError("too early")
-        errors.append(f"{ep}: {err[:160]}")
+    errors: List[str] = []
+    for attempt in range(3):  # a Wi-Fi hiccup or a server that's a few seconds behind shouldn't fail the whole thing
+        if attempt:
+            time.sleep(2 * attempt)
+        errors = []
+        for ep in ENDPOINTS:
+            try:
+                r = subprocess.run([tle_path(), "-n", ep, "-c", CHAIN, *args], input=data, capture_output=True, timeout=20)
+            except subprocess.TimeoutExpired:
+                errors.append(f"{ep}: no answer")
+                continue
+            if r.returncode == 0:
+                return r.stdout
+            err = r.stderr.decode(errors="replace").strip()
+            if "too early" in err:
+                raise SocialLockError("too early")
+            errors.append(f"{ep}: {err[-160:]}")
     raise SocialLockError("could not reach drand:\n  " + "\n  ".join(errors))
 
 
