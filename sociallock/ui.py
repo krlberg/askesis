@@ -1,0 +1,586 @@
+"""App backend for SocialLock: the Askesis app talks to this over a private pipe (no network).
+
+The app starts `social-lock bridge`, sends one JSON request per line on stdin
+({"id": 1, "path": "status", "body": {}}) and reads one JSON reply per line on stdout
+({"id": 1, "ok": true, "data": {...}} or {"id": 1, "ok": false, "error": "..."}).
+
+Safety
+  * No port, no web server: only the app that started this process can talk to it.
+  * New passwords never go to the window: this process puts them on the clipboard itself (concealed,
+    this Mac only) and clears it after `wait` seconds. They're kept in memory only between "seal" and
+    "did the site accept it?". After the unlock date, the window can ask to show a value.
+  * When the app quits (stdin closes), the clipboard is cleared if it holds a secret.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from datetime import datetime
+
+from . import clipboard, core, plain
+from .core import SocialLockError, TooEarly, Vault
+
+
+class State:
+    def __init__(self, vault: Vault, wait: float):
+        self.vault = vault  # the main vault; the backup vault and accounts' own vaults sit next to it
+        self.vaults = {vault.name: vault}
+        backup = core.MAIN_OF.get(vault.name)
+        if backup:
+            self.vaults[backup] = Vault(backup, vault.path.parent / backup)
+        self.wait = wait
+        self.lock = threading.RLock()
+        self.pending: dict = {}  # "vault/entry_id" -> {"pw", "current", "account"}
+        self.opened: dict = {}  # "vault/account/entry_id" -> value (after the date)
+        self.clip_timer = None
+        self.clip_until = 0.0
+
+    # --- clipboard with auto-clear
+    def copy(self, text: str) -> float:
+        with self.lock:
+            clipboard.copy_secret(text)
+            if self.clip_timer:
+                self.clip_timer.cancel()
+            self.clip_timer = threading.Timer(self.wait, self.clear)
+            self.clip_timer.daemon = True
+            self.clip_timer.start()
+            self.clip_until = time.time() + self.wait
+            return self.clip_until
+
+    def clear(self) -> None:
+        with self.lock:
+            if self.clip_timer:
+                self.clip_timer.cancel()
+                self.clip_timer = None
+            if self.clip_until:
+                clipboard.clear()
+            self.clip_until = 0.0
+
+
+def parse_until(body: dict) -> float:
+    if body.get("days") not in (None, ""):
+        return time.time() + float(body["days"]) * 86400
+    raw = str(body.get("until") or "").strip()
+    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(raw, fmt)
+            return (dt.replace(hour=9) if fmt == "%Y-%m-%d" else dt).timestamp()
+        except ValueError:
+            pass
+    raise SocialLockError("Pick a date and time.")
+
+
+def vault_status(v: Vault) -> dict:
+    if not v.exists:
+        return {"exists": False, "name": v.name}
+    s = v.status()
+    s["exists"] = True
+    return s
+
+
+def list_vault(st: State, account: str) -> Vault:
+    """The vault whose account list holds this account's facts (Tuta: the backup vault)."""
+    b = st.vaults.get("backup")
+    if account == "tuta" and b is not None and b.exists and "tuta" in b.accounts:
+        return b  # older setups kept Tuta in the backup vault
+    return st.vault
+
+
+def start_solver(v: Vault) -> None:
+    """Runs `social-lock solve` for a puzzle-sealed vault, detached, so it keeps going after the app quits."""
+    if v.solving() or (v.puzzle_fraction() or 0) >= 1:
+        return
+    fast = core.STORE.parent / "focuslock/venv/bin/python"  # optional: a Python with gmpy2 solves about 4x faster
+    subprocess.Popen([str(fast) if fast.exists() else sys.executable, "-m", "sociallock", "solve", "--vault", v.name], cwd=str(core.TOOL_DIR),
+                     env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(20):  # wait briefly for it to say it's running
+        if v.solving():
+            break
+        time.sleep(0.05)
+
+
+def stop_solver(v: Vault) -> None:
+    import signal
+    try:
+        pid = int(v.solver_pid_file.read_text().strip())
+        if v.solving():
+            os.kill(pid, signal.SIGINT)  # the solver saves its progress on Ctrl-C
+    except (OSError, ValueError):
+        pass
+    for _ in range(40):
+        if not v.solving():
+            break
+        time.sleep(0.05)
+
+
+def make_own_vault(st: State, account: str, body: dict) -> Vault:
+    """A vault just for this account, sealed by date (drand), puzzle, or both."""
+    main = st.vault
+    method = body.get("method") or "both"
+    if method not in core.METHODS:
+        raise SocialLockError("Pick how to seal it: date, puzzle, or both.")
+    puzzle_days = float(body["puzzle_days"]) if body.get("puzzle_days") not in (None, "") else None
+    ts = time.time() + (puzzle_days or 0) * 86400 if method == "puzzle" else parse_until(body)
+    own = get_vault(st, core.OWN_PREFIX + account)
+    if own.exists:
+        if own.method == method and abs(own.unlock_ts() - ts) < 90 and (method == "drand" or own.puzzle_days == puzzle_days):
+            return own
+        own.remove_if_empty()
+    prev = main.accounts[account].get("vault")
+    main.set_meta(account, vault=own.name)
+    try:
+        own.create(None if method == "puzzle" else ts, puzzle_days, method=method,
+                   accounts={account: {k: v_ for k, v_ in main.accounts[account].items() if k in ("login", "site")}})
+    except Exception:
+        main.set_meta(account, vault=prev or "")
+        raise
+    main.mirror()
+    return own
+
+
+def get_vault(st: State, name: str) -> Vault:
+    """The main vault, the backup vault, or an account's own vault (own-<account>)."""
+    if name not in st.vaults:
+        if not name.startswith(core.OWN_PREFIX) or not core.NAME_RE.fullmatch(name):
+            raise SocialLockError("Unknown vault.")
+        st.vaults[name] = Vault(name, st.vault.path.parent / name)
+    return st.vaults[name]
+
+
+def own_vaults(st: State) -> list:
+    base = st.vault.path.parent
+    if not base.is_dir():
+        return []
+    return [get_vault(st, p.name) for p in sorted(base.iterdir())
+            if p.is_dir() and p.name.startswith(core.OWN_PREFIX) and "." not in p.name and "-archived-" not in p.name
+            and (p / "vault.json").exists()]
+
+
+def vault_of(st: State, account: str) -> str:
+    """Where an account's passwords are sealed: its own vault if it has one, else the main vault."""
+    own = st.vault.accounts.get(account, {}).get("vault", "")
+    return own if own and get_vault(st, own).exists else st.vault.name
+
+
+def mailbox_of(st: State, account: str) -> str:
+    accs = st.vault.accounts
+    m = accs.get(account, {}).get("mailbox")
+    boxes = [a for a, v in accs.items() if v.get("role") == "mailbox"] or ["proton"]
+    return m if m in boxes else sorted(boxes, key=lambda b: (b != "proton", b))[0]
+
+
+def status(st: State) -> dict:
+    v = st.vault
+    out = {"exists": v.exists, "now": time.time(), "clip_until": st.clip_until if st.clip_until > time.time() else 0,
+           "copies_expected": [str(p) for p in core.copy_dirs(v.name)], "opened": bool(st.opened)}
+    others = [x for name, x in st.vaults.items() if x is not v and not name.startswith(core.OWN_PREFIX)]
+    owns = own_vaults(st)
+    if v.exists:
+        s = v.status()
+        # Accounts with their own date: their passwords live in their own vault.
+        for own in owns:
+            os_ = own.status()
+            for a, info in os_["accounts"].items():
+                if a in s["accounts"] and s["accounts"][a].get("vault") == own.name:
+                    meta = {k: s["accounts"][a][k] for k in core.META_FIELDS if k in s["accounts"][a]}
+                    s["accounts"][a] = dict(info, **meta, login=s["accounts"][a]["login"] or info["login"],
+                                            unlock_ts=os_["unlock_ts"], unlock_at=os_["unlock_at"],
+                                            method=os_["method"], puzzle_progress=os_["puzzle_progress"],
+                                            is_open=os_["open"], solving=os_["solving"],
+                                            puzzle_days=os_["puzzle_days"])
+        for a, info in s["accounts"].items():
+            if info.get("plain"):
+                info["plain_older"] = plain.count_older(a)
+        out.update(s)
+        out["has_previous_for"] = list(v.previous.accounts) if v.previous.path.exists() else []
+    out["protection"] = {"state": plain.state(), "readable_left": plain.readable_left(), "unchecked": plain.unreadable(),
+                         "other_vaults": len(plain.other_vaults()),
+                         "places": [str(p) for p in plain.places()]}
+    out["vaults"] = {x.name: vault_status(x) for x in others + owns}
+    return out
+
+
+# ----------------------------------------------------------------------------------- API
+NEEDS_UNLOCK = {"copy", "open", "reveal", "seal", "save", "seal-saved", "reseal", "paste"}
+
+
+def relist(st: State) -> None:
+    """An encrypted password always has a row in the app, also after Start Over or on a new Mac."""
+    if plain.state() != "unlocked" or not st.vault.exists:
+        return
+    for a in plain.accounts():
+        if not list_vault(st, a).accounts.get(a, {}).get("plain"):
+            list_vault(st, a).set_meta(a, plain="unconfirmed")  # we can't know if the site took it
+            list_vault(st, a).mirror()
+
+
+def device_file() -> Path:
+    return core.STORE / "device-key.json"
+
+
+def api(st: State, path: str, body: dict):
+    vname = body.get("vault") or st.vault.name
+    v = get_vault(st, vname)
+    key = f"{vname}/{body.get('entry_id', '')}"
+    if path == "key-files":  # what the app needs to unlock: the public key file(s), and this Mac's wrapped key
+        try:
+            device = json.loads(device_file().read_text())
+        except (OSError, ValueError):
+            device = None
+        return {"state": plain.state(), "headers": plain.headers(), "device": device}
+    if path == "device-key":  # this Mac's wrapped key; only its Secure Enclave can use it
+        core.write_atomic(device_file(), json.dumps(body["device"]).encode())
+        os.chmod(device_file(), 0o600)
+        return {"ok": True}
+    if path == "protect":
+        plain.setup(body["key"], body["header"])
+        relist(st)
+        return status(st)
+    if path == "unlock":
+        plain.unlock(body["key"])
+        relist(st)
+        return status(st)
+    if path == "merge":  # another setup's passwords, with that setup's key
+        plain.merge(body["key"])
+        relist(st)
+        return status(st)
+    if path == "new-recovery":
+        plain.new_recovery(body["header"])
+        return status(st)
+    if path == "lock":  # forget the key and everything opened; sealed passwords being set up right now stay
+        plain.lock()
+        with st.lock:
+            st.opened.clear()
+            for k in [k for k in st.pending if "/plain:" in k]:
+                del st.pending[k]
+        return status(st)
+    if path in NEEDS_UNLOCK and plain.state() == "locked":
+        raise SocialLockError(plain.LOCKED)
+    if path == "status":
+        return status(st)
+    if path == "init":
+        ts = parse_until(body)
+        v.create(ts)
+        st.opened.clear()
+        relist(st)
+        verified = len(v.mirror())
+        return dict(status(st), verified=verified)
+    if path == "seal":
+        account = core.check_name(body.get("account", ""))
+        login = (body.get("login") or "").strip() or None
+        site = (body.get("site") or "").strip() or None
+        current = None
+        if v.previous.path.exists() and account in v.previous.accounts:
+            current = v.previous.current_password(account)
+        elif list_vault(st, account).accounts.get(account, {}).get("plain"):
+            current = plain.read(account)  # it was saved (not sealed) before
+        entry_id, pw = v.new_password(account, login, site)
+        copies = v.mirror()
+        with st.lock:
+            st.pending[f"{vname}/{entry_id}"] = {"pw": pw, "current": current, "account": account}
+        return {"entry_id": entry_id, "has_current": current is not None, "copies": len(copies),
+                "copies_expected": len(core.copy_dirs(v.name)),
+                "saved": [str(p) for p in copies], "expected": [str(p) for p in core.copy_dirs(v.name)]}
+    if path == "copy":
+        what = body.get("what")
+        if what in ("new", "current"):
+            p = st.pending.get(key)
+            if not p and body.get("entry_id", "").startswith("plain:"):  # locked in between: it's saved, read it back
+                old = plain.history(body["entry_id"].split(":", 1)[1])
+                p = {"pw": old[0], "current": old[1] if len(old) > 1 else None} if old else None
+            if not p:
+                raise SocialLockError("That password is no longer in memory. Start this account again.")
+            text = p["pw"] if what == "new" else p["current"]
+            if not text:
+                raise SocialLockError("There's no current password stored for this account.")
+        elif what == "saved":
+            text = plain.read(core.check_name(body.get("account", "")), int(body.get("index") or 0))
+            if not text:
+                raise SocialLockError("There's no saved password for it.")
+        elif what == "secret":
+            if body.get("id", "") in st.opened and st.opened[body["id"]] is None:
+                raise SocialLockError("It was sealed under an earlier setup. Add that recovery key first: Backups, Details, "
+                                      "Add Passwords From Another Setup. Then lock and unlock Askesis.")
+            text = st.opened.get(body.get("id", ""))
+            if text is None:
+                raise SocialLockError("Open the vault first.")
+        else:
+            raise SocialLockError("Nothing to copy.")
+        return {"clip_until": st.copy(text)}
+    if path == "clear":
+        st.clear()
+        return {"ok": True}
+    if path == "confirm":
+        entry_id = body.get("entry_id", "")
+        ok = bool(body.get("ok"))
+        st.clear()
+        if entry_id.startswith("plain:"):
+            account = entry_id.split(":", 1)[1]
+            list_vault(st, account).set_meta(account, plain="saved" if ok else "unconfirmed")
+            list_vault(st, account).mirror()
+            with st.lock:
+                st.pending.pop(f"{list_vault(st, account).name}/{entry_id}", None)
+            return {"ok": ok, "relock_done": False, **status(st)}
+        v.confirm(entry_id, ok)
+        with st.lock:
+            p = st.pending.pop(key, None)
+        if ok and p:  # a sealed password replaces one that was only saved plainly
+            lv = list_vault(st, p["account"])
+            if lv.accounts.get(p["account"], {}).get("plain"):
+                if plain.delete(p["account"], plain.history(p["account"])):
+                    lv.set_meta(p["account"], plain="")
+                lv.mirror()
+        relock_done = v.finish_relock_if_done()
+        v.mirror()
+        return {"ok": ok, "relock_done": relock_done, **status(st)}
+    if path == "discard":  # wizard closed before confirming: the sealed password stays (it may have been set)
+        with st.lock:
+            st.pending.pop(key, None)
+            eid = body.get("entry_id", "")
+            if eid.startswith("plain:"):
+                st.pending.pop(f"{list_vault(st, eid.split(':', 1)[1]).name}/{eid}", None)
+        st.clear()
+        return {"ok": True}
+    if path == "paste":
+        text = clipboard.read_text().strip()
+        if not text:
+            raise SocialLockError("The clipboard is empty. Copy the text first.")
+        entry_id = v.seal_secret(body.get("account", ""), text, kind=(body.get("label") or "text").strip()[:40])
+        clipboard.clear()
+        return {"entry_id": entry_id, "chars": len(text), "copies": len(v.mirror())}
+    if path == "open":
+        try:
+            data = v.open()
+        except TooEarly as e:
+            raise SocialLockError(f"Not yet. Opens {core.fmt_time(e.unlock_ts)} "
+                                  f"({core.fmt_left(e.unlock_ts - time.time())} left).")
+        accounts = []
+        with st.lock:
+            for k in [k for k in st.opened if k.startswith(vname + "/")]:
+                del st.opened[k]
+            for name, info in data.items():
+                items = []
+                for i, s in enumerate(info["secrets"]):
+                    sid = f"{vname}/{name}/{s['id']}"
+                    st.opened[sid] = s["value"]
+                    items.append({"id": sid, "kind": s["kind"], "confirmed": s.get("confirmed"),
+                                  "newest": i == 0, "sealed": s.get("sealed")})
+                accounts.append({"account": name, "login": info["login"], "site": info["site"], "secrets": items})
+        return {"accounts": accounts}
+    if path == "reveal":
+        text = st.opened.get(body.get("id", ""))
+        if text is None:
+            raise SocialLockError("Open the vault first.")
+        return {"value": text}
+    if path == "relock":
+        method = body.get("method") or v.method
+        puzzle_days = float(body["puzzle_days"]) if body.get("puzzle_days") not in (None, "") else None
+        ts = time.time() + (puzzle_days or 0) * 86400 if method == "puzzle" else parse_until(body)
+        v.relock(None if method == "puzzle" else ts, puzzle_days, method)
+        st.opened.clear()
+        verified = len(v.mirror())
+        return dict(status(st), verified=verified)
+    if path == "account":  # non-secret facts: login, mailbox or social, which mailbox it uses
+        fields = {k: body[k] for k in ("login", "role", "mailbox", "provider", "label", "stage") if k in body}
+        v.set_meta(body.get("account", ""), **fields)
+        v.mirror()  # the copies carry the account list too
+        return status(st)
+    if path == "own-date":  # seal this account in a vault of its own: by date, puzzle, or both
+        account = core.check_name(body.get("account", ""))
+        main = st.vault
+        if account not in main.accounts:
+            raise SocialLockError("Add the account first.")
+        if main.accounts[account].get("entries"):
+            raise SocialLockError(f"It's already sealed until {core.fmt_time(main.unlock_ts())}. It can get its own date "
+                                  "when that opens (Lock Again).")
+        own = make_own_vault(st, account, body)
+        verified = len(own.mirror())
+        return dict(status(st), verified=verified)
+    if path == "save":  # a new password, encrypted but not sealed: copy it any time the app is unlocked
+        account = core.check_name(body.get("account", ""))
+        lv = list_vault(st, account)
+        login = (body.get("login") or "").strip()
+        current = plain.read(account) if lv.accounts.get(account, {}).get("plain") else None
+        pw = core.new_password()
+        where = plain.save(account, pw)
+        fields = {"plain": "pending"}
+        if login:
+            fields["login"] = login
+        lv.set_meta(account, **fields)
+        lv.mirror()
+        entry_id = "plain:" + account
+        with st.lock:
+            st.pending[f"{lv.name}/{entry_id}"] = {"pw": pw, "current": current, "account": account}
+        return {"entry_id": entry_id, "has_current": current is not None, "copies": 0, "copies_expected": 0,
+                "saved": [str(p) for p in where], "expected": [str(p) for p in plain.places()], "plain": True}
+    if path == "seal-saved":  # seal a password that was saved plainly, then delete the plain copies
+        account = core.check_name(body.get("account", ""))
+        main = st.vault
+        versions = plain.history(account)  # current first, then older ones
+        if not versions:
+            raise SocialLockError("There's no saved password for it.")
+        confirmed = main.accounts.get(account, {}).get("plain") == "saved"
+        own = make_own_vault(st, account, body)
+        login = main.accounts[account].get("login") or None
+        for older in reversed(versions[1:]):  # oldest first, so the current one ends up newest
+            own.seal_secret(account, older, "password", login)
+        entry_id = own.seal_secret(account, versions[0], "password", login)
+        own.confirm(entry_id, confirmed)  # only "confirmed" if you said the site took it
+        copies = own.mirror()
+        if not copies:  # only delete the plain copies once a sealed copy exists outside this folder too
+            raise SocialLockError("Sealed on this Mac, but no copy could be saved, so the plain copies were kept.")
+        if plain.delete(account, versions):  # exactly what was sealed; anything that arrived meanwhile stays saved
+            main.set_meta(account, plain="")
+        main.mirror()
+        return dict(status(st), verified=len(copies))
+    if path == "backup-folders":  # list, or add/remove an extra backup place; adding copies everything there
+        folders = [str(p) for p in core.backup_folders()]
+        try:
+            saved = json.loads((core.STORE / "backup-folders.json").read_text())
+        except (OSError, ValueError):
+            saved = []
+        if body.get("add"):
+            f = Path(str(body["add"])).expanduser()
+            if not f.is_dir():
+                raise SocialLockError("That folder isn't there.")
+            saved = list(set(saved + [str(f)]))
+            core.set_backup_folders(saved)
+            for x in list(st.vaults.values()) + own_vaults(st):
+                if x.exists:
+                    x.mirror()
+            if plain.state() == "unlocked":  # saved (not sealed) passwords go there too, still encrypted
+                plain.unlock(plain._key)
+        if body.get("remove"):  # forgets the place; never deletes anything in it
+            saved = [x for x in saved if x != str(body["remove"])]
+            core.set_backup_folders(saved)
+        return {"folders": saved, "connected": [str(p) for p in core.backup_folders()]}
+    if path == "start-over":  # archive every vault (nothing deleted) and begin with an empty list
+        if body.get("confirm") != "archive":
+            raise SocialLockError("Not confirmed.")
+        done = []
+        for x in own_vaults(st) + [x for x in st.vaults.values() if x is not st.vault] + [st.vault]:
+            if x.exists:
+                x.archive_previous()
+                if x.archive_self():
+                    done.append(x.name)
+        st.opened.clear()
+        return dict(status(st), archived=done)
+    if path == "solve":  # "Start Unlocking": this Mac starts (or resumes) solving the puzzle in the background
+        start_solver(v)
+        return status(st)
+    if path == "solve-pause":  # stops the solver; it saved its progress and resumes from there next time
+        stop_solver(v)
+        return status(st)
+    if path == "reseal":  # lock again with the SAME password (nothing changes on the site)
+        account = core.check_name(body.get("account", ""))
+        main = st.vault
+        own_name = main.accounts.get(account, {}).get("vault")
+        if not own_name:
+            raise SocialLockError("This account isn't sealed in a vault of its own.")
+        own = get_vault(st, own_name)
+        data = own.open()  # only works once it's open (date passed or puzzle solved)
+        secrets = [x for x in data.get(account, {}).get("secrets", []) if x["kind"] == "password" and x["value"]]
+        if not secrets:
+            raise SocialLockError("There's no password in it to seal again.")
+        keep = next((x for x in secrets if x.get("confirmed")), secrets[0])  # newest that worked, else newest
+        method = body.get("method") or own.method
+        puzzle_days = float(body["puzzle_days"]) if body.get("puzzle_days") not in (None, "") else None
+        ts = time.time() + (puzzle_days or 0) * 86400 if method == "puzzle" else parse_until(body)
+        own.relock(None if method == "puzzle" else ts, puzzle_days, method)  # the old vault is kept, never deleted
+        entry_id = own.seal_secret(account, keep["value"], "password", main.accounts[account].get("login") or None)
+        own.confirm(entry_id, bool(keep.get("confirmed")))
+        copies = own.mirror()
+        with st.lock:
+            for k in [k for k in st.opened if k.startswith(own_name + "/")]:
+                del st.opened[k]
+        return dict(status(st), verified=len(copies))
+    if path == "same-date":  # back to the main vault's date (only while nothing is sealed under its own)
+        account = core.check_name(body.get("account", ""))
+        own = get_vault(st, core.OWN_PREFIX + account)
+        own.remove_if_empty()
+        st.vault.set_meta(account, vault="")
+        st.vault.mirror()
+        return status(st)
+    if path == "remove-account":
+        v.remove_account(core.check_name(body.get("account", "")))
+        v.mirror()
+        return status(st)
+    if path == "forget-previous":
+        v.forget_previous()
+        return status(st)
+    if path == "sync":
+        v.write_readme()
+        verified = len(v.mirror())
+        return dict(status(st), verified=verified)
+    raise KeyError(path)
+
+
+def restore_missing(st: State) -> list:
+    """A vault that's missing on this Mac but exists in a copy (Documents, iCloud, a backup folder) is copied
+    back, so nothing is ever recreated over it. Covers the main vault, the backup vault and accounts' own vaults."""
+    names = {st.vault.name, "backup"}
+    for d in core.copy_dirs("x"):
+        try:
+            for p in d.parent.iterdir():
+                if p.is_dir() and " (older " not in p.name and "-archived-" not in p.name:
+                    names.add(p.name)
+        except OSError:
+            continue
+    restored = []
+    for name in sorted(names):
+        if not core.NAME_RE.fullmatch(name):
+            continue
+        v = st.vaults.get(name) or Vault(name, st.vault.path.parent / name)
+        try:
+            if v.restore_from_copy():
+                restored.append(name)
+        except OSError:
+            pass
+    return restored
+
+
+def run_bridge(vault: Vault, wait: float = 180) -> None:
+    out = os.fdopen(os.dup(1), "w", buffering=1)
+    sys.stdout = sys.stderr  # nothing else may write into the reply channel
+    st = State(vault, wait)
+    try:
+        core.consolidate()  # one Askesis folder in each place, not one per vault
+    except Exception:
+        pass
+    restore_missing(st)
+    for x in list(st.vaults.values()) + own_vaults(st):  # bring every copy up to date when the app starts
+        if x.exists:
+            try:
+                x.mirror()
+            except Exception:
+                pass
+    try:
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            rid = None
+            try:
+                req = json.loads(line)
+                rid = req.get("id")
+                reply = {"id": rid, "ok": True, "data": api(st, str(req.get("path", "")), req.get("body") or {})}
+            except KeyError:
+                reply = {"id": rid, "ok": False, "error": "Unknown action."}
+            except (SocialLockError, ValueError) as e:
+                reply = {"id": rid, "ok": False, "error": str(e)}
+            except Exception as e:  # keep running; report plainly
+                reply = {"id": rid, "ok": False, "error": f"{type(e).__name__}: {e}"}
+            try:
+                text = json.dumps(reply, allow_nan=False)  # the app can't read NaN and would wait forever
+            except ValueError:
+                text = json.dumps({"id": rid, "ok": False, "error": "A file couldn't be read properly."})
+            out.write(text + "\n")
+            out.flush()
+    finally:
+        plain.lock()
+        st.clear()

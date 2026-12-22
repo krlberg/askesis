@@ -1,0 +1,20 @@
+# built locally, see README
+bin/
+__pycache__/
+*.pyc
+.DS_Store
+# personal notes, never part of the project
+SocialLock guide.md
+# nothing that belongs to a person's vaults may ever land here
+vaults/
+archive/
+saved/
+Passwords/
+*.txt
+*.pem
+*.tle
+*.mobileconfig
+device-key.json
+askesis-key*.json
+askesis-ring*.json
+phone-locks/

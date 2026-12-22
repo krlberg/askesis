@@ -1,0 +1,663 @@
+// Askesis: app state. Everything real happens in the engine; this keeps what the window shows.
+
+import AppKit
+import LocalAuthentication
+import SwiftUI
+
+@MainActor
+final class AppModel: ObservableObject {
+    let bridge = Bridge()
+    @Published var status: AppStatus?
+    @Published var fatal: String?
+    @Published var errorText = ""
+    @Published var errorTitle = "Askesis Couldn't Finish"
+    @Published var showingError = false
+    @Published var clipUntil: Date?
+    @Published var now = Date()
+    @Published var busy = false
+    @Published var lockFlow: LockFlow?
+    @Published var relockVault: String?
+    @Published var sealTextFor: SealTarget?
+    @Published var addingMailbox = false
+    @Published var addingAccount = false
+    @Published var askStartOver = false
+    /// Touch ID (or the Mac's password) opens the app, like the Passwords app. 
+    @Published var unlocked = false
+    @Published var protecting: ProtectTarget?
+    @Published var recovering = false
+    @Published var merging = false
+    /// Goes up every time Askesis locks, so an unlock that was still running can't open it afterwards.
+    private var lockCount = 0
+    private var vaultKey: Data?      // only while unlocked
+    private var headers: [[String: Any]] = []
+    private var asking = false
+    private var lockTimer: Timer?
+    @Published var authFailed = false
+    @Published var resealing: String?
+    @Published var showingCopies = false
+    @Published var sealingSaved: String?
+    @Published var opened: [String: [OpenedAccount]] = [:]
+
+    private var ticker: Timer?
+    private var poller: Timer?
+    private var started = false
+
+    var main: VaultInfo { status?.main ?? VaultInfo() }
+    var backup: VaultInfo { status?.backup ?? VaultInfo() }
+    func vault(_ name: String) -> VaultInfo {
+        name == "social" ? main : name == "backup" ? backup : (status?.others[name] ?? VaultInfo())
+    }
+
+    /// Where an account's passwords are sealed: Tuta in the backup vault, an account with its own date in its own vault.
+    func vaultName(for account: String) -> String {
+        if account == "tuta", backup.exists, backup.accounts["tuta"] != nil { return "backup" }
+        if let own = main.accounts[account]?.vault, vault(own).exists { return own }
+        return "social"
+    }
+
+    /// Accounts with their own date, by vault name.
+    var ownVaults: [(name: String, account: String)] {
+        main.accounts.compactMap { k, v in
+            guard let own = v.vault, vault(own).exists else { return nil }
+            return (own, k)
+        }.sorted { $0.account < $1.account }
+    }
+
+    // MARK: start / stop
+
+    func start() {
+        guard !started else { return }
+        started = true
+        guard FileManager.default.isExecutableFile(atPath: launcherPath) else {
+            fatal = "Askesis's files are missing. Reinstall with: social-lock install"
+            return
+        }
+        do { try bridge.start() } catch {
+            fatal = "Couldn't start Askesis's engine: \(error.localizedDescription)"
+            return
+        }
+        bridge.onStop = { [weak self] in self?.show("Askesis's engine stopped. Quit and open the app again.", bad: true) }
+        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        poller = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.lockFlow == nil else { return }
+                await self.refresh(quiet: true)
+            }
+        }
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.lock() }
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.lock() }
+        }
+        Task { await refresh() }
+    }
+
+    /// Touch ID (or the Mac's password). With protection set up, that's what makes the Secure Enclave release the
+    /// vault key, so there's no way around it; before that, it only opens the window.
+    func authenticate() {
+        guard !unlocked, !asking else { return }
+        asking = true
+        let count = lockCount
+        Task {
+            defer { asking = false }
+            do {
+                let r = try await keyFiles()
+                headers = r.headers
+                let ctx = LAContext()
+                ctx.localizedReason = "open your passwords"
+                if r.state == "none" {
+                    if !isDemo {
+                        guard try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "open your passwords") else { throw CryptError(message: "") }
+                    }
+                } else {
+                    guard let device = r.device else { authFailed = false; recovering = true; return }  // a new Mac
+                    let key = try await Task.detached { try DeviceKey.open(device, context: ctx) }.value
+                    guard count == lockCount else { return }
+                    try await callStatus("unlock", ["key": key.base64EncodedString()])
+                    guard count == lockCount else { return }  // lock() has already told the engine to forget it
+                    vaultKey = key
+                }
+                guard count == lockCount else { return }
+                opensNow()
+            } catch let e as BridgeError {
+                authFailed = true
+                show(e.message, bad: true, title: "Askesis Couldn't Unlock")
+            } catch {
+                authFailed = true  // cancelled, or no match: the lock screen offers to try again
+            }
+        }
+    }
+
+    private func opensNow() {
+        withAnimation(.smooth(duration: 0.3)) { unlocked = true }
+        authFailed = false
+        recovering = false
+        openTried = []
+        if let s = status {
+            autoOpen(s)
+            if s.protection.state == "none" && s.main.exists { protecting = ProtectTarget(renewing: false) }
+        }
+    }
+
+    /// The public key files and this Mac's wrapped key.
+    private func keyFiles() async throws -> (state: String, headers: [[String: Any]], device: [String: Any]?) {
+        let o = try JSONSerialization.jsonObject(with: try await bridge.call("key-files")) as? [String: Any] ?? [:]
+        return (o["state"] as? String ?? "none", o["headers"] as? [[String: Any]] ?? [], o["device"] as? [String: Any])
+    }
+
+    /// Saving and sealing both need the key, so the paper comes first.
+    func needProtection() throws {
+        if status?.protection.state == "none" {
+            throw CryptError(message: "Set up your recovery key first, with pen and paper: Backups, Details, Protect Saved Passwords.")
+        }
+    }
+
+    func draftProtection(renewing: Bool) throws -> ProtectionDraft {
+        let rec = try VaultCrypto.newRecoveryKey()
+        if renewing {
+            guard let vaultKey, let h = headers.filter({ VaultCrypto.checkHeader($0, key: vaultKey) })
+                .max(by: { ($0["rev"] as? Int ?? 0) < ($1["rev"] as? Int ?? 0) }), let id = h["vault_id"] as? String else {
+                throw CryptError(message: "Lock Askesis, unlock it, and try again.")
+            }
+            return ProtectionDraft(key: vaultKey, recovery: rec,
+                                   header: try VaultCrypto.makeHeader(key: vaultKey, vaultId: id, rev: (h["rev"] as? Int ?? 0) + 1, recovery: rec), renewing: true)
+        }
+        let key = try VaultCrypto.random(32)
+        return ProtectionDraft(key: key, recovery: rec,
+                               header: try VaultCrypto.makeHeader(key: key, vaultId: UUID().uuidString, rev: 1, recovery: rec), renewing: false)
+    }
+
+    /// The recovery key was typed back correctly. This Mac's own key is made and tried first; then the engine saves
+    /// the key files, encrypts, checks every copy, and only then removes the readable files.
+    func commitProtection(_ d: ProtectionDraft) async throws {
+        let key = d.key.base64EncodedString(), count = lockCount
+        if d.renewing {
+            try await callStatus("new-recovery", ["header": d.header])
+        } else {
+            try await enrollThisMac(d.key, vaultId: d.header["vault_id"] as? String ?? "")
+            guard count == lockCount else { throw CryptError(message: "Askesis locked before this finished, so nothing was changed. Start again with a new recovery key.") }
+            try await callStatus("protect", ["key": key, "header": d.header])
+            guard count == lockCount else { return }
+            vaultKey = d.key
+        }
+        headers = try await keyFiles().headers
+    }
+
+    private func enrollThisMac(_ key: Data, vaultId: String) async throws {
+        let device = try DeviceKey.make(for: key, vaultId: vaultId)
+        let ctx = LAContext()
+        ctx.localizedReason = "use Touch ID for your passwords"
+        guard try await Task.detached(operation: { try DeviceKey.open(device, context: ctx) }).value == key else {
+            throw CryptError(message: "This Mac's Secure Enclave didn't return the key.")
+        }
+        _ = try await bridge.call("device-key", ["device": device])
+    }
+
+    func unlockWithRecovery(_ typed: String) {
+        run {
+            let r = try await self.keyFiles()
+            var found: (Data, [String: Any])?
+            var problem: Error = CryptError(message: "The key file is missing. Put your Askesis folder back in Documents or iCloud Drive first.")
+            for h in r.headers where found == nil {
+                do { found = (try VaultCrypto.recover(h, recovery: typed), h) } catch { problem = error }
+            }
+            guard let (key, h) = found else { throw problem }
+            let count = self.lockCount
+            try await self.callStatus("unlock", ["key": key.base64EncodedString()])
+            guard count == self.lockCount else { return }
+            self.vaultKey = key
+            self.headers = r.headers
+            self.opensNow()
+            // From now on Touch ID does it. If that fails, the recovery key still works next time.
+            try await self.enrollThisMac(key, vaultId: h["vault_id"] as? String ?? "")
+        }
+    }
+
+    func mergeWithRecovery(_ typed: String) {
+        run {
+            let r = try await self.keyFiles()
+            guard let key = r.headers.lazy.compactMap({ try? VaultCrypto.recover($0, recovery: typed) }).first(where: { $0 != self.vaultKey }) else {
+                throw CryptError(message: "That recovery key doesn't open the other passwords.")
+            }
+            try await self.callStatus("merge", ["key": key.base64EncodedString()])
+            self.merging = false
+        }
+    }
+
+    /// Forgets the key here and in the engine. Runs after 5 minutes in the background, and when the screen locks
+    /// or the Mac sleeps.
+    func lock() {
+        lockCount += 1
+        lockTimer?.invalidate()
+        unlocked = false
+        vaultKey = nil
+        opened = [:]
+        openTried = []
+        if !busy { protecting = nil }  // while it's saving, let it finish and say how it went
+        merging = false
+        Task { try? await callStatus("lock") }
+    }
+
+    func appResigned() {
+        lockTimer?.invalidate()
+        lockTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in Task { @MainActor in self?.lock() } }
+    }
+    func appActivated() {
+        lockTimer?.invalidate()
+        if started && !unlocked && !authFailed && !recovering { authenticate() }
+    }
+
+    func stop() {
+        ticker?.invalidate()
+        poller?.invalidate()
+        bridge.stop()
+    }
+
+    private func tick() {
+        let n = Date()
+        if let c = clipUntil, c <= n { clipUntil = nil }
+        // Redraw every second only when something on screen ticks in seconds; otherwise once a minute.
+        let fast = clipUntil != nil || [main, backup].contains { $0.exists && abs($0.unlockTs - n.timeIntervalSince1970) < 3600 }
+        if fast || Calendar.current.component(.second, from: n) == 0 || n.timeIntervalSince(now) > 60 { now = n }
+    }
+
+    // MARK: talking to the engine
+
+    func call<T: Decodable>(_ path: String, _ body: [String: Any] = [:], as: T.Type) async throws -> T {
+        let data = try await bridge.call(path, body)
+        do { return try JSONDecoder().decode(T.self, from: data) } catch {
+            throw BridgeError(message: "The engine sent something unexpected (\(path)).")
+        }
+    }
+
+    @discardableResult
+    func callStatus(_ path: String, _ body: [String: Any] = [:]) async throws -> AppStatus {
+        let s = try await call(path, body, as: AppStatus.self)
+        apply(s)
+        return s
+    }
+
+    func apply(_ s: AppStatus) {
+        status = s
+        if s.clipUntil > Date().timeIntervalSince1970 { clipUntil = Date(timeIntervalSince1970: s.clipUntil) }
+        now = Date()
+        let owns: [(String, Date)] = s.main.accounts.compactMap { k, v in
+            guard v.vault != nil, let d = v.unlockDate else { return nil }
+            return (s.main.platform(k).label, d)
+        }
+        Milestones.schedule(main: s.main, backup: s.backup, owns: owns)
+        autoOpen(s)
+    }
+
+    private var openTried: Set<String> = []
+
+    /// When a date comes (or a puzzle is solved), open that vault by itself. Passwords are never shown, only copied.
+    private func autoOpen(_ s: AppStatus) {
+        guard unlocked else { return }
+        var names: [String] = []
+        if s.main.isOpen(at: Date()) && s.main.accounts.values.contains(where: { $0.passwords > 0 }) { names.append("social") }
+        for (name, v) in s.others where v.exists && v.isOpen(at: Date()) && v.accounts.values.contains(where: { $0.passwords + $0.other > 0 }) {
+            names.append(name)
+        }
+        for name in names where opened[name] == nil && !openTried.contains(name) {
+            openTried.insert(name)
+            Task {
+                if let r = try? await self.call("open", ["vault": name], as: OpenedVault.self) {
+                    withAnimation(.smooth(duration: 0.3)) { self.opened[name] = r.accounts }
+                }
+            }
+        }
+    }
+
+    /// The sealed accounts that are still locked, soonest first: (name, opens).
+    var sealedAccounts: [(String, Date)] {
+        main.accounts.compactMap { k, v -> (String, Date)? in
+            guard v.state == .locked, v.method != "puzzle", v.vault != nil, let d = v.unlockDate, d > now else { return nil }
+            return (main.platform(k).label, d)
+        }.sorted { $0.1 < $1.1 }
+    }
+
+    /// The opened secrets for one account in one vault, newest first (empty until it has opened).
+    func secrets(_ vault: String, _ account: String) -> [OpenedSecret] {
+        opened[vault]?.first { $0.account == account }?.secrets ?? []
+    }
+
+    /// Copies an opened password without ever showing it (index 0 is the newest).
+    func copyOpened(_ vault: String, _ account: String, index: Int = 0) {
+        run {
+            if self.opened[vault] == nil {
+                let r = try await self.call("open", ["vault": vault], as: OpenedVault.self)
+                self.opened[vault] = r.accounts
+            }
+            let list = self.secrets(vault, account).filter { $0.kind == "password" }
+            guard index < list.count else { throw BridgeError(message: "Nothing sealed for it there.") }
+            let r = try await self.call("copy", ["what": "secret", "id": list[index].id], as: ClipReply.self)
+            self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
+            self.show(index == 0 ? "Copied. The clipboard clears itself." : "Older password copied. The clipboard clears itself.")
+        }
+    }
+
+    func refresh(quiet: Bool = false) async {
+        do { try await callStatus("status") } catch {
+            if !quiet { show(error.localizedDescription, bad: true) }
+        }
+    }
+
+    /// Runs one action with the busy state and plain error reporting.
+    func run(_ work: @escaping () async throws -> Void) {
+        Task {
+            busy = true
+            defer { busy = false }
+            do { try await work() } catch { show(error.localizedDescription, bad: true) }
+        }
+    }
+
+    /// Problems show as a standard alert. Successes speak through the controls themselves (a Copy button turns
+    /// into "Copy Again", a row changes state), so nothing floats over the window.
+    func show(_ text: String, bad: Bool = false, title: String = "Askesis Couldn't Finish") {
+        guard bad else { return }
+        errorTitle = title
+        errorText = text
+        showingError = true
+    }
+
+    /// True while any sheet is up, so an alert attaches to the sheet and not (also) to the window behind it.
+    var anySheetOpen: Bool {
+        lockFlow != nil || addingMailbox || addingAccount || showingCopies || sealTextFor != nil
+            || resealing != nil || sealingSaved != nil || relockVault != nil
+            || protecting != nil || recovering || merging
+    }
+
+    // MARK: actions
+
+    func createVault(_ name: String, until: Date) {
+        run {
+            let s = try await self.callStatus("init", ["vault": name, "until": untilString(until)])
+            self.show(name == "backup" ? "Backup vault made. Saved on this Mac + \(s.verified ?? 0) copies."
+                                       : "Ready. Pick an account to start.")
+        }
+    }
+
+    func relock(_ name: String, until: Date) {
+        run {
+            try await self.callStatus("relock", ["vault": name, "until": untilString(until)])
+            self.opened[name] = nil
+            self.relockVault = nil
+            self.show(name == "backup" ? "New backup vault made. Now lock Tuta again."
+                      : name.hasPrefix("own-") ? "New vault made. Now lock the account again with a new password."
+                      : "New vault made. Now lock each account again.")
+        }
+    }
+
+    func openVault(_ name: String) {
+        run {
+            let r = try await self.call("open", ["vault": name], as: OpenedVault.self)
+            withAnimation(.smooth(duration: 0.3)) { self.opened[name] = r.accounts }
+        }
+    }
+
+    func hideOpened(_ name: String) {
+        withAnimation(.smooth(duration: 0.25)) { opened[name] = nil }
+    }
+
+    func copySecret(_ id: String) {
+        run {
+            let r = try await self.call("copy", ["what": "secret", "id": id], as: ClipReply.self)
+            self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
+            self.show("Copied. The clipboard clears itself.")
+        }
+    }
+
+    func clearClipboard() {
+        run {
+            _ = try await self.bridge.call("clear")
+            self.clipUntil = nil
+        }
+    }
+
+    func sync() {
+        run {
+            let s = try await self.callStatus("sync")
+            self.show("Copies checked: \(s.verified ?? 0) up to date.")
+        }
+    }
+
+    func forgetPrevious() {
+        run {
+            try await self.callStatus("forget-previous")
+            self.show("The old vault is deleted.")
+        }
+    }
+
+    func sealClipboard(vault: String, account: String, label: String) {
+        run {
+            try self.needProtection()
+            let r = try await self.call("paste", ["vault": vault, "account": account, "label": label], as: PasteReply.self)
+            self.sealTextFor = nil
+            self.show("Sealed \(r.chars) characters and cleared the clipboard.")
+            await self.refresh()
+        }
+    }
+
+    func setMeta(_ account: String, vault: String = "social", _ fields: [String: Any], done: String? = nil) {
+        run {
+            var body = fields
+            body["vault"] = vault
+            body["account"] = account
+            try await self.callStatus("account", body)
+            if let done { self.show(done) }
+        }
+    }
+
+    func addMailbox(provider: String, address: String, users: [String]) {
+        let v = main
+        var key = provider
+        var n = 2
+        while v.accounts[key] != nil || key == "tuta" { key = "\(provider)\(n)"; n += 1 }
+        run {
+            try await self.callStatus("account", ["vault": "social", "account": key, "role": "mailbox",
+                                                  "provider": provider, "login": address])
+            for u in users { try await self.callStatus("account", ["vault": "social", "account": u, "mailbox": key]) }
+            self.addingMailbox = false
+            self.show("Added \(address.isEmpty ? Platform.of(provider).label : address).")
+        }
+    }
+
+    func addAccount(name: String, login: String, mailbox: String) {
+        let key = Platform.keyFor(name)
+        guard !key.isEmpty, key.first?.isLetter == true || key.first?.isNumber == true else {
+            show("Use letters or digits for the name.", bad: true); return
+        }
+        if main.accounts[key] != nil || Platform.socialOrder.contains(key) {
+            show("\(name) is already on the list.", bad: true); return
+        }
+        run {
+            var body: [String: Any] = ["vault": "social", "account": key, "role": "social", "label": name, "login": login]
+            if !mailbox.isEmpty { body["mailbox"] = mailbox }
+            try await self.callStatus("account", body)
+            self.addingAccount = false
+            self.show("Added \(name). Lock it whenever you're ready.")
+        }
+    }
+
+    func removeAccount(_ account: String, vault: String = "social") {
+        run {
+            try await self.callStatus("remove-account", ["vault": vault, "account": account])
+            self.show("Removed from the list.")
+        }
+    }
+
+    /// Opens the lock sheet. `quick`: just make a password and paste it (mailboxes). `finish`: sign out of a mailbox.
+    func startLock(_ account: String? = nil, in vaultName: String? = nil, quick: Bool = false, finish: Bool = false,
+                   relockWith: SealChoice? = nil) {
+        let v = account.map { self.vaultName(for: $0) } ?? vaultName ?? "social"
+        let flow = LockFlow(model: self, vault: v)
+        if let account {
+            let list = v == "backup" ? backup : main
+            let info = list.accounts[account]
+            flow.account = account
+            flow.login = info?.login ?? ""
+            flow.mailbox = list.mailboxOf(account) ?? ""
+            flow.quick = true  // every account: make a password, paste it, done
+            flow.finishing = finish
+            flow.signUp = false
+            if let d = info?.unlockDate, info?.vault != nil { flow.choice.date = d }
+            flow.relockWith = relockWith
+            flow.step = finish ? .logout : .password
+        }
+        lockFlow = flow
+    }
+
+    /// Archives every vault (nothing is deleted; they still open on their dates) and starts an empty list.
+    func startOver() {
+        guard main.exists else { show("There's nothing to archive yet."); return }
+        run {
+            let s = try await self.callStatus("start-over", ["confirm": "archive"])
+            self.opened = [:]
+            self.show("Archived. Everything you had still opens on its date. Starting fresh.")
+            _ = s
+        }
+    }
+
+    /// Puzzle seals: start (or resume) unlocking, or pause it. Nothing runs until asked.
+    func solve(_ vault: String, pause: Bool = false) {
+        run {
+            try await self.callStatus(pause ? "solve-pause" : "solve", ["vault": vault])
+            self.show(pause ? "Paused. It picks up where it stopped." : "Unlocking. Your Mac works on it in the background.")
+        }
+    }
+
+    /// Lock again with the same password (nothing changes on the site).
+    func reseal(_ account: String, _ choice: SealChoice) {
+        run {
+            try self.needProtection()
+            var body = choice.body
+            body["account"] = account
+            let s = try await self.callStatus("reseal", body)
+            self.resealing = nil
+            for k in self.opened.keys where k.hasPrefix("own-\(account)") { self.opened[k] = nil }
+            self.show("Locked again with the same password. Saved on this Mac + \(s.verified ?? 0) copies.")
+        }
+    }
+
+    func copySaved(_ account: String, index: Int = 0) {
+        run {
+            let r = try await self.call("copy", ["vault": self.vaultName(for: account) == "backup" ? "backup" : "social", "what": "saved",
+                                                 "account": account, "index": index], as: ClipReply.self)
+            self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
+            self.show("Copied. The clipboard clears itself.")
+        }
+    }
+
+    func sealSaved(_ account: String, _ choice: SealChoice) {
+        run {
+            try self.needProtection()
+            var body = choice.body
+            body["account"] = account
+            let s = try await self.callStatus("seal-saved", body)
+            self.sealingSaved = nil
+            self.show("Sealed, with \(s.verified ?? 0) copies. The unsealed copies are deleted.")
+        }
+    }
+
+}
+
+struct ProtectTarget: Identifiable { let renewing: Bool; var id: Bool { renewing } }
+
+struct SealTarget: Identifiable, Hashable {
+    let vault: String
+    let account: String
+    var id: String { vault + "/" + account }
+}
+
+func untilString(_ d: Date) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd'T'HH:mm"
+    return f.string(from: d)
+}
+
+// MARK: - Words for time
+
+enum Words {
+    static func left(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds))
+        let d = s / 86400, h = s % 86400 / 3600, m = s % 3600 / 60
+        if d >= 2 { return "\(d) days" }
+        if d == 1 { return h > 0 ? "1 day \(h) h" : "1 day" }
+        if h > 0 { return "\(h) h \(m) min" }
+        if m > 0 { return "\(m) min" }
+        return "under a minute"
+    }
+
+    static func short(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds))
+        if s >= 86400 { return "\(s / 86400)d" }
+        if s >= 3600 { return "\(s / 3600)h" }
+        return "\(max(1, s / 60))m"
+    }
+
+    static func date(_ d: Date, year: Bool = false) -> String {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate(year ? "EEEEdMMMMyyyy" : "EEEEdMMMM")
+        return f.string(from: d)
+    }
+
+    static func time(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f.string(from: d)
+    }
+
+    static func when(_ d: Date, year: Bool = false) -> String { "\(date(d, year: year)) at \(time(d))" }
+
+    static func shortDate(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEdMMM")
+        return f.string(from: d)
+    }
+
+    static func list(_ items: [String]) -> String {
+        if items.count <= 1 { return items.first ?? "" }
+        return items.dropLast().joined(separator: ", ") + " and " + items.last!
+    }
+}
+
+// MARK: - Accounts and the mailboxes they use
+
+extension VaultInfo {
+    func platform(_ key: String) -> Platform { Platform.forAccount(key, accounts[key]) }
+    func isMailbox(_ key: String) -> Bool { Platform.isMailbox(key, accounts[key]) }
+
+    /// The four social accounts first, then any others you added.
+    var socialKeys: [String] {
+        let extra = accounts.keys.filter { !Platform.socialOrder.contains($0) && !isMailbox($0) && $0 != "tuta" }.sorted()
+        return Platform.socialOrder + extra
+    }
+
+    /// Mailboxes on the list (Proton until you add your own).
+    var mailboxKeys: [String] {
+        let have = accounts.keys.filter { isMailbox($0) && $0 != "tuta" }.sorted { a, b in
+            a == "proton" ? true : b == "proton" ? false : a < b
+        }
+        return have.isEmpty ? ["proton"] : have
+    }
+
+    func mailboxOf(_ social: String) -> String? {
+        if let m = accounts[social]?.mailbox, mailboxKeys.contains(m) { return m }
+        return mailboxKeys.first
+    }
+
+    func usersOf(_ mailbox: String) -> [String] { socialKeys.filter { mailboxOf($0) == mailbox } }
+
+    /// "kai@proton.me", or "your Proton Mail address" before the address is known.
+    func mailboxText(_ key: String) -> String {
+        let login = accounts[key]?.login ?? ""
+        return login.isEmpty ? "your \(platform(key).label) address" : login
+    }
+}

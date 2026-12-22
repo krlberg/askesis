@@ -1,0 +1,6 @@
+#!/bin/sh
+# social-lock launcher: uses a Python with gmpy2 if there is one (faster puzzles), else macOS's own.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+PY="$DIR/../focuslock/venv/bin/python"
+[ -x "$PY" ] || PY=/usr/bin/python3
+cd "$DIR" && exec "$PY" -m sociallock "$@"
