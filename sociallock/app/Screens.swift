@@ -138,7 +138,7 @@ struct HomeView: View {
         let v = model.main
         let mail = v.mailboxKeys + (model.backup.accounts["tuta"] != nil && !v.mailboxKeys.contains("tuta") ? ["tuta"] : [])
         Form {
-            Section { Definition() }
+            Section { TabHeader(title: "Askesis", text: "From the Greek ἄσκησις, “training”: holding back from what is quick and easy.") }
             Section("Email") {
                 ForEach(mail, id: \.self) { key in AccountRow(key: key) }
             }
@@ -156,17 +156,21 @@ struct HomeView: View {
     }
 }
 
-/// The top of the page: the man who taught it, the name, and what it means.
-struct Definition: View {
+/// The top of a tab: the man who taught it, with something of that tab on him, its name, and one line about it.
+struct TabHeader: View {
+    let title: String
+    let text: String
+    var wearing: Portrait.Item?
+
     var body: some View {
         HStack(alignment: .center, spacing: 18) {
-            Portrait(size: 188)
+            Portrait(size: 188, wearing: wearing)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Askesis").font(.hand(42))
-                Text("From the Greek ἄσκησις, “training”: holding back from what is quick and easy.")
+                Text(title).font(.hand(42))
+                Text(text)
                     .font(.text(14.5)).foregroundStyle(Ink.soft).lineSpacing(2)
+                    .lineLimit(2, reservesSpace: true)  // so the title stays put from tab to tab
                     .fixedSize(horizontal: false, vertical: true)
-                    .help("askesis /ˈæs.kə.sɪs/, noun")
             }
             Spacer(minLength: 0)
         }
@@ -256,9 +260,9 @@ struct RowAction: View {
                     if big { Button("Seal It…") { model.sealingSaved = key } }
                 case .signedIn:
                     if big, info?.savedOnly == true { Button("Copy Password") { model.copySaved(key) } }
-                    Button("Signed Out…") { model.startLock(key, finish: true) }
+                    Button("Signed Out") { model.signedOut(key) }
                 case .check:
-                    Button(mailbox ? "Try Again…" : "Redo…") { model.startLock(key, quick: mailbox) }
+                    Button(mailbox ? "Try Again…" : "Redo…") { model.startLock(key) }
                 case .todo:
                     Button("New Password…") { model.startLock(key) }
                 }
@@ -323,7 +327,7 @@ struct RowMenu: View {
             if open, own != nil {
                 Button("Lock Again…") { model.resealing = key }
             } else if state != .todo {
-                Button(mailbox ? "New Password…" : "Lock Again with a New Password…") { model.startLock(key, quick: mailbox) }
+                Button(mailbox ? "New Password…" : "Lock Again with a New Password…") { model.startLock(key) }
             }
             if !mailbox {
                 Menu("Uses Mailbox") {
@@ -770,13 +774,12 @@ struct SealSavedSheet: View {
             Button("Seal") { model.sealSaved(account, choice) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(choice.method == "puzzle" ? "It opens after about \(Int(choice.puzzleDays)) days of computing, once you start unlocking."
+            Text(choice.method == "puzzle" ? "It opens after \(choice.computing), once you start unlocking."
                                             : "You can't open it before \(Words.when(choice.date, year: true)).")
         }
         .onAppear {
             let main = model.main.unlockDate
             choice.date = main > Date().addingTimeInterval(3600) ? main : Date().addingTimeInterval(7 * 86400)
-            choice.puzzleDays = max(60, choice.dateDays * 2)
         }
     }
 }
@@ -815,14 +818,14 @@ struct ResealSheet: View {
             Button("Lock Again") { model.reseal(account, choice) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(choice.method == "puzzle" ? "It opens after about \(Int(choice.puzzleDays)) days of computing, once you start unlocking."
+            Text(choice.method == "puzzle" ? "It opens after \(choice.computing), once you start unlocking."
                                             : "You can't open it before \(Words.when(choice.date, year: true)).")
         }
         .onAppear {
             let info = model.main.accounts[account]
             choice.method = info?.method ?? "both"
             choice.date = Date().addingTimeInterval(7 * 86400)
-            choice.puzzleDays = max(info?.puzzleDays ?? 60, choice.dateDays)
+            if choice.method == "puzzle", let d = info?.puzzleDays { choice.puzzleDays = max(1, d.rounded()) }
         }
     }
 }

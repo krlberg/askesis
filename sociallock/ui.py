@@ -94,31 +94,8 @@ def list_vault(st: State, account: str) -> Vault:
 
 
 def start_solver(v: Vault) -> None:
-    """Runs `social-lock solve` for a puzzle-sealed vault, detached, so it keeps going after the app quits."""
-    if v.solving() or (v.puzzle_fraction() or 0) >= 1:
-        return
-    fast = core.STORE.parent / "focuslock/venv/bin/python"  # optional: a Python with gmpy2 solves about 4x faster
-    subprocess.Popen([str(fast) if fast.exists() else sys.executable, "-m", "sociallock", "solve", "--vault", v.name], cwd=str(core.TOOL_DIR),
-                     env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    for _ in range(20):  # wait briefly for it to say it's running
-        if v.solving():
-            break
-        time.sleep(0.05)
-
-
-def stop_solver(v: Vault) -> None:
-    import signal
-    try:
-        pid = int(v.solver_pid_file.read_text().strip())
-        if v.solving():
-            os.kill(pid, signal.SIGINT)  # the solver saves its progress on Ctrl-C
-    except (OSError, ValueError):
-        pass
-    for _ in range(40):
-        if not v.solving():
-            break
-        time.sleep(0.05)
+    if (v.puzzle_fraction() or 0) < 1:
+        core.start_solver(["solve", "--vault", v.name], v.solver_pid_file)
 
 
 def make_own_vault(st: State, account: str, body: dict) -> Vault:
@@ -308,7 +285,11 @@ def api(st: State, path: str, body: dict):
     if path == "mac-delete":
         return mac.delete_profile(str(body.get("id")))
     if path == "mac-lock":
-        return mac.lock(str(body.get("id")), float(body.get("seconds") or 0), body.get("until"))
+        return mac.lock(str(body.get("id")), float(body.get("seconds") or 0), body.get("until"), str(body.get("method") or "timer"), body.get("puzzle"))
+    if path == "mac-solve":
+        return mac.solve(str(body.get("id")), body.get("pause") is True)
+    if path == "mac-open":
+        return mac.open_due()
     if path == "phone":
         return phone.status()
     if path == "phone-ready":
@@ -568,7 +549,7 @@ def api(st: State, path: str, body: dict):
         start_solver(v)
         return status(st)
     if path == "solve-pause":  # stops the solver; it saved its progress and resumes from there next time
-        stop_solver(v)
+        core.stop_solver(v.solver_pid_file)
         return status(st)
     if path == "reseal":  # lock again with the SAME password (nothing changes on the site)
         account = core.check_name(body.get("account", ""))

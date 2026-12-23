@@ -1,7 +1,8 @@
 // Draws the Askesis icon into an .iconset folder: a pencil drawing of Epictetus, who taught askesis (training), on a
 // white paper tile (Apple's icon grid). An original drawing, stroke by stroke; the same every time it's built.
 // Usage: make_icon <out.iconset> [folder]   (the folder gets Portrait.png, the drawing alone, and Face-*.png, the
-// same drawing in other poses, so that in the app he can blink, turn his head and smile)
+// same drawing in other poses, so that in the app he can blink, turn his head and smile; Glasses-*.png and
+// Earphones-*.png are laid over those)
 import Cocoa
 
 func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
@@ -365,8 +366,56 @@ func portrait(_ p: Pencil, small: Bool, pose: Pose = Pose()) {
     }
 }
 
+/// What he wears in the other tabs. It's drawn on its own, to lay over any face with the same turn of the head.
+enum Item: String { case glasses = "Glasses", earphones = "Earphones" }
+
+func wearing(_ p: Pencil, _ item: Item, pose: Pose) {
+    p.dice = Dice(s: 90); p.turn = pose.turn; p.nod = pose.nod; p.ball = 215
+    func fill(_ line: [P], _ white: CGFloat) {
+        let path = CGMutablePath(); path.addLines(between: line); path.closeSubpath()
+        p.ctx.addPath(path); p.ctx.setFillColor(rgb(0xFFFFFF, white)); p.ctx.fillPath()
+    }
+    switch item {
+    case .glasses:
+        p.lift = 26
+        func rim(_ c: P, _ rx: CGFloat, _ ry: CGFloat) {
+            let ring = (0...48).map { i -> P in let a = CGFloat(i) / 48 * 2 * .pi + 2.4; return P(x: c.x + cos(a) * rx, y: c.y + sin(a) * ry) }
+            fill(ring.map(p.turned), 0.3)
+            p.stroke(ring, width: 8.5, dark: 0.95, wobble: 0.8, taper: false)
+            p.stroke(ring, width: 5, dark: 0.7, wobble: 2.6)
+            let shine = [P(x: c.x - rx * 0.52, y: c.y + ry * 0.1), P(x: c.x - rx * 0.1, y: c.y - ry * 0.56)]  // a glint on the glass
+            p.stroke(curve(shine), width: 3, dark: 0.4)
+        }
+        rim(P(x: 506, y: 472), 61, 56)
+        rim(P(x: 634, y: 467), 38, 52)
+        p.contour([566, 462, 580, 447, 596, 458], width: 7.5, dark: 0.92)  // over the nose
+        p.lift = 0
+        p.contour([447, 458, 416, 450, 384, 448, 362, 454], width: 7.5, dark: 0.92)  // to the ear
+    case .earphones:
+        let ear = p.turned(P(x: 362, y: 494)), below = p.turned(P(x: 357, y: 562))
+        p.turn = 0; p.nod = 0; p.lift = 0
+        func cord(_ v: [P]) {  // white, with a pencil line on both sides
+            let c = curve(v, steps: 20)
+            for (w, shade) in [(24, 0x1C1C1E), (14, 0xFFFFFF)] as [(CGFloat, UInt32)] {
+                let path = CGMutablePath(); path.addLines(between: c)
+                p.ctx.addPath(path); p.ctx.setLineCap(.butt); p.ctx.setLineJoin(.round); p.ctx.setLineWidth(w); p.ctx.setStrokeColor(rgb(shade, shade == 0xFFFFFF ? 1 : 0.88)); p.ctx.strokePath()
+            }
+        }
+        let join = P(x: 452, y: 884)
+        cord([P(x: 634, y: 806), P(x: 588, y: 838), P(x: 506, y: 852), join])  // the other one, from behind the beard
+        cord([ear, below, P(x: 338, y: 660), P(x: 348, y: 770), P(x: 398, y: 846), join, P(x: 470, y: 940), P(x: 462, y: 1010)])
+        let bud = (0...40).map { i -> P in let a = CGFloat(i) / 40 * 2 * .pi; return P(x: ear.x + cos(a) * 33, y: ear.y + sin(a) * 36) }
+        fill(bud, 1)
+        p.stroke(bud, width: 9, dark: 0.98, wobble: 0.6, taper: false)
+        p.stroke(bud.map { P(x: ear.x + ($0.x - ear.x) * 0.45, y: ear.y + ($0.y - ear.y) * 0.45) }, width: 6, dark: 0.85, wobble: 0.6, taper: false)
+        let knot = (0...24).map { i -> P in let a = CGFloat(i) / 24 * 2 * .pi; return P(x: join.x + cos(a) * 15, y: join.y + sin(a) * 20) }
+        fill(knot, 1)
+        p.stroke(knot, width: 6, dark: 0.95, wobble: 0.5, taper: false)
+    }
+}
+
 /// The pencil layer on its own: strokes, broken up by the grain of the paper.
-func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose()) -> CGImage? {
+func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose(), only item: Item? = nil) -> CGImage? {
     let small = px <= 32, cs = CGColorSpace(name: CGColorSpace.sRGB)!
     let size = max(px, small ? px * 4 : px)
     guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: cs,
@@ -376,7 +425,9 @@ func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose()) -> CGImage? {
     if let tile { ctx.addPath(tile); ctx.clip() }
     let zoom: CGFloat = small ? 1.04 : tile == nil ? 0.9 : 0.87
     ctx.translateBy(x: 512, y: 512); ctx.scaleBy(x: zoom, y: zoom); ctx.translateBy(x: small ? -478 : -482, y: small ? -432 : tile == nil ? -492 : -485)
-    portrait(Pencil(ctx, bold: small ? 2.3 : px <= 64 ? 1.45 : px <= 128 ? 1.2 : 1), small: small, pose: pose)
+    if let item { wearing(Pencil(ctx, bold: 1), item, pose: pose) } else {
+        portrait(Pencil(ctx, bold: small ? 2.3 : px <= 64 ? 1.45 : px <= 128 ? 1.2 : 1), small: small, pose: pose)
+    }
     if px >= 256, let d = ctx.data?.bindMemory(to: UInt8.self, capacity: size * size * 4) {
         var dice = Dice(s: 50)
         for i in 0..<(size * size) {
@@ -441,20 +492,25 @@ for (name, px) in [("16x16", 16), ("16x16@2x", 32), ("32x32", 32), ("32x32@2x", 
 }
 if CommandLine.arguments.count > 2 {
     let folder = URL(fileURLWithPath: CommandLine.arguments[2])
-    func save(_ name: String, _ px: Int, _ pose: Pose) {
+    func save(_ name: String, _ px: Int, _ pose: Pose, _ item: Item?) {
         let u = CGFloat(px) / 1024
-        guard let d = drawing(px, tile: nil, pose: pose)?.cropping(to: CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: (876 * u).rounded())) else { return }
+        guard let d = drawing(px, tile: nil, pose: pose, only: item)?.cropping(to: CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: (876 * u).rounded())) else { return }
         try? NSBitmapImageRep(cgImage: d).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
     }
-    var faces: [(String, Int, Pose)] = [("Portrait", 1100, Pose())]
+    var faces: [(String, Int, Pose, Item?)] = [("Portrait", 1100, Pose(), nil)]
+    let items: [Item] = [.glasses, .earphones]
     for (e, eyes) in [0, 0.45, 1].enumerated() {
-        for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("Face-turn\(t)-eyes\(e)", 600, Pose(turn: turn, eyes: eyes))) }
-        for (m, smile) in [0.5, 1].enumerated() { faces.append(("Face-smile\(m + 1)-eyes\(e)", 600, Pose(eyes: eyes, smile: smile))) }
+        for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("Face-turn\(t)-eyes\(e)", 600, Pose(turn: turn, eyes: eyes), nil)) }
+        for (m, smile) in [0.5, 1].enumerated() { faces.append(("Face-smile\(m + 1)-eyes\(e)", 600, Pose(eyes: eyes, smile: smile), nil)) }
     }
+    for item in items { for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("\(item.rawValue)-turn\(t)", 600, Pose(turn: turn), item)) } }
     for (n, pose) in [
         Pose(turn: -0.42, eyes: 0.45, nod: -0.03, mouth: 0.2, brow: -5), Pose(turn: -0.42, eyes: 0, nod: -0.08, mouth: 0.7, brow: -9),
         Pose(turn: -0.42, eyes: 0, nod: -0.11, mouth: 1, brow: -12), Pose(turn: -0.42, eyes: 0, nod: 0.1, mouth: 0.5, brow: 9, hat: 1, askew: -0.14, spray: true),
         Pose(turn: -0.42, eyes: 0, nod: 0.06, mouth: 0.1, brow: 6, hat: 0.4, askew: 0.1), Pose(turn: -0.42, eyes: 0.45, nod: 0.02, askew: 0.05),
-    ].enumerated() { faces.append(("Face-sneeze\(n + 1)", 600, pose)) }
-    DispatchQueue.concurrentPerform(iterations: faces.count) { save(faces[$0].0, faces[$0].1, faces[$0].2) }
+    ].enumerated() {
+        faces.append(("Face-sneeze\(n + 1)", 600, pose, nil))
+        for item in items { faces.append(("\(item.rawValue)-sneeze\(n + 1)", 600, pose, item)) }
+    }
+    DispatchQueue.concurrentPerform(iterations: faces.count) { save(faces[$0].0, faces[$0].1, faces[$0].2, faces[$0].3) }
 }

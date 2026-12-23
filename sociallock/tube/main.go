@@ -67,12 +67,17 @@ type config struct {
 var learning = map[string]bool{"Education": true, "Science & Technology": true}
 
 var musicWords = regexp.MustCompile(`(?i)official\s+(music\s+)?video|official\s+audio|official\s+visuali[sz]er|lyric\s+video|\blyrics?\b|` +
-	`\bvisuali[sz]er\b|\bfeat\.|\bft\.|\bprod\.\s|\bsped\s*up\b|\bslowed\b|\bnightcore\b|\bremix\b|\bmusic\s+video\b|\bfull\s+album\b|\s-\sTopic\b|vevo\b`)
+	`\bvisuali[sz]er\b|\bfeat\.|\bft\.|\bprod\.\s|\bsped\s*up\b|\bslowed\b|\bnightcore\b|\bremix\b|\bmusic\s+video\b|\bfull\s+album\b|\s-\sTopic\b|vevo\b|` +
+	`\bsoundtrack\b|\bost\b|\binstrumental\b|\bkaraoke\b|\bmixtape\b|\bdj\s+(set|mix)\b|\bmegamix\b|\b(music|songs?|hits|party|summer|house|techno)\s+(mix|playlist)\b|\bbeats\s+to\b`)
+
+// Music to have on in the background, whatever label it's under.
+var backgroundMusic = regexp.MustCompile(`(?i)\blo-?\s?fi\b|\bbinaural\b|\b(study|studying|focus|concentration|deep\s+work|work|workout|gym|relaxing|calm|chill|sleep|sleeping|` +
+	`background|ambient|meditation|piano|jazz|classical)\s+music\b|\bmusic\s+(for|to)\s+(study|work|focus|concentrat|cod|read|relax|sleep|gym|running)`)
 
 type video struct{ id, title, author, channel, handle, category string }
 
 func (r rules) allows(v video) (bool, string) {
-	if r.NoMusic && (v.category == "Music" || !learning[v.category] && musicWords.MatchString(v.title+" "+v.author)) {
+	if r.NoMusic && (v.category == "Music" || backgroundMusic.MatchString(v.title) || !learning[v.category] && musicWords.MatchString(v.title+" "+v.author)) {
 		return false, "No music right now"
 	}
 	if r.Learning && !learning[v.category] {

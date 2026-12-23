@@ -2,12 +2,15 @@
 
 This part runs as you and only writes files in your own folder. The blocking itself is done by a background service
 that runs as root (macguard.py), which copies each lock the moment it appears. So nothing here can end a lock early.
+
+A lock is a timer, unless you seal it: then it ends with a key that is locked away in the same ways as a password, by
+date (drand), by a puzzle, or both.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import plistlib
 import re
 import secrets
 import subprocess
@@ -55,7 +58,7 @@ STARTERS = [
     {"id": "youtube-learning", "name": "YouTube for Learning", "youtube": "learning", "channels": "", "extras": [], "items": []},
     {"id": "no-music", "name": "No Music", "youtube": "open", "channels": "", "extras": [], "items": ["music"]},
 ]
-MIN_SECONDS, MAX_SECONDS = 5 * 60, macguard.MAX_SECONDS
+MIN_SECONDS, MAX_SECONDS = float(os.environ.get("ASKESIS_MAC_MIN", 5 * 60)), macguard.MAX_SECONDS
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 
 
@@ -153,7 +156,23 @@ def _state() -> dict:
 def _locks(st: Optional[dict] = None) -> List[dict]:
     """What the service has on right now. Its own copy is the only one that counts."""
     now = time.time()
-    return [dict(v, id=k) for k, v in ((_state() if st is None else st).get("locks") or {}).items() if v.get("until", 0) > now]
+    return [dict(v, id=k) for k, v in ((_state() if st is None else st).get("locks") or {}).items() if v.get("until", 0) > now or "seal" in v]
+
+
+def _lead(locks: List[dict]) -> Optional[dict]:
+    """The lock to show for a profile: a sealed one that should have ended, else the one that lasts longest."""
+    now = time.time()
+    return max(locks, key=lambda x: (x["until"] <= now, x["until"]), default=None)
+
+
+def _facts(x: dict) -> dict:
+    """What the window needs to know about a lock."""
+    seal, f = x.get("seal") or {}, locks_dir() / x["id"]
+    puzzle = seal.get("puzzle")
+    return {"lock": x["id"], "until": x["until"], "method": seal.get("method", "timer"),
+            "progress": core.puzzle_progress(puzzle, f.with_suffix(".progress")) if puzzle else None,
+            "solving": core.solver_running(f.with_suffix(".pid")) if puzzle and f.with_suffix(".pid").exists() else False,
+            "puzzle": max(1, round(int(puzzle["T"]) / puzzle["rate"])) if puzzle else None}
 
 
 def running() -> bool:
@@ -177,21 +196,14 @@ def install_command() -> List[str]:
     """What the app runs with your permission, once. macOS asks for the password; it never comes past here."""
     locks_dir().mkdir(parents=True, exist_ok=True)
     return ["/usr/bin/python3", "-I", "-B", str(Path(macguard.__file__).resolve()), "install", "--watch", str(locks_dir().resolve()),
-            "--tube", str(tube()), "--user", os.environ.get("USER") or __import__("getpass").getuser()]
-
-
-def adult_filter() -> bool:
-    """Whether Apple's adult website filter is set on this Mac by a configuration profile."""
-    try:
-        with open(os.environ.get("ASKESIS_ADULT_FILTER", "/Library/Managed Preferences/com.apple.familycontrols.contentfilter.plist"), "rb") as f:
-            return plistlib.load(f).get("restrictWeb") is True
-    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
-        return False
+            "--tube", str(tube()), "--tle", core.tle_path(), "--user", os.environ.get("USER") or __import__("getpass").getuser()]
 
 
 def summary(p: dict) -> str:
     """What a profile blocks, in one short line."""
-    names = [ITEMS[k]["label"] for k in p["items"]] + [e["name"] for e in p["extras"]]
+    names = [ITEMS[k]["label"] for k in p["items"] if k != "music"] + [e["name"] for e in p["extras"]]
+    if "music" in p["items"]:  # on YouTube too, unless YouTube is limited anyway
+        names.insert(0, "Music, on YouTube too" if p["youtube"] == "open" else "Music")
     tube_ = {"learning": "YouTube: learning only", "blocked": "YouTube", "open": ""}[p["youtube"]]
     if p["youtube"] == "blocked":
         names, tube_ = [tube_] + names, ""
@@ -204,15 +216,14 @@ def status() -> dict:
     on = _locks(st)
     out = []
     for p in profiles():
-        mine = [x["until"] for x in on if x["profile"] == p["id"]]
-        out.append(dict(p, summary=summary(p), until=max(mine) if mine else None, apps=_record(p, 0)["apps"]))
+        lead = _lead([x for x in on if x["profile"] == p["id"]])
+        out.append(dict(p, summary=summary(p), apps=_record(p, 0)["apps"], **(_facts(lead) if lead else {})))
     known = {p["id"] for p in out}
     up = running()
-    return {"service": up, "outdated": up and (st.get("version", 0) < macguard.VERSION or _old_certificate()), "adult": adult_filter(), "profiles": out,
-            "others": [{"id": x["id"], "name": x["name"] or "Lock", "until": x["until"]} for x in on if x["profile"] not in known],
+    return {"service": up, "outdated": up and (st.get("version", 0) < macguard.VERSION or _old_certificate()), "profiles": out,
+            "others": [dict(_facts(x), id=x["id"], name=x["name"] or "Lock") for x in on if x["profile"] not in known],
             "items": [{"key": k, "label": v["label"]} for k, v in ITEMS.items()], "install": install_command(),
-            "remove": ["/usr/bin/python3", "-I", "-B", str(macguard.HOME / "macguard.py"), "uninstall"],
-            "root": str(macguard.CERTS / "root.pem"), "filtering": any(x["youtube"] == "learning" or x["music"] for x in on)}
+            "remove": ["/usr/bin/python3", "-I", "-B", str(macguard.HOME / "macguard.py"), "uninstall"], "root": str(macguard.CERTS / "root.pem")}
 
 
 def _record(p: dict, until: float) -> dict:
@@ -222,27 +233,49 @@ def _record(p: dict, until: float) -> dict:
             "youtube": p["youtube"], "music": "music" in p["items"], "channels": channels(p["channels"])}
 
 
-def lock(profile_id: str, seconds: float, until: Optional[float] = None) -> dict:
-    """Turns a profile on until a time. If it's already on, this can only make it longer."""
+def _seal(method: str, end: float, puzzle_seconds: float) -> dict:
+    """Makes the key that ends a lock, and locks it away. Nothing keeps the key itself."""
+    key = secrets.token_hex(32)
+    seal = {"method": method, "hash": hashlib.sha256(key.encode()).hexdigest()}
+    if method != "puzzle":
+        rnd = core.round_at(end)
+        capsule = core.tlock(key.encode(), rnd)
+        if core.capsule_round(capsule) != rnd:
+            raise SocialLockError("The date seal couldn't be checked, so nothing is locked.")
+        seal["capsule"] = capsule.decode("ascii")
+    if method != "drand":
+        seal["puzzle"] = core.make_puzzle(key.encode(), puzzle_seconds / 86400)
+    return seal
+
+
+def lock(profile_id: str, seconds: float, until: Optional[float] = None, method: str = "timer", puzzle: Optional[float] = None) -> dict:
+    """Turns a profile on until a time. If it's already on, this can only make it longer or seal it.
+    `method`: "timer", or sealed: "drand" (by date), "puzzle" (ends once `seconds` of computing are done), or "both"
+    (by date, with a puzzle of `puzzle` seconds as a way in if drand is gone; as long as the lock unless given)."""
     now = time.time()
     end = float(until) if until is not None else now + float(seconds)
     if not now + MIN_SECONDS - 60 <= end <= now + MAX_SECONDS + 60:  # also refuses "not a number"
         raise SocialLockError("Choose between 5 minutes and 90 days.")
+    if method != "timer" and method not in macguard.METHODS:
+        raise SocialLockError("Pick how to lock it: a timer, a date, a puzzle, or both.")
+    length = end - now
+    work = length if puzzle is None or method != "both" else float(puzzle)
+    if not length - 60 <= work <= 5 * 366 * 86400:
+        raise SocialLockError("The backup puzzle has to take at least as long as the lock, or it would be a shortcut.")
     p = _get(profile_id)
     if not running():
         raise SocialLockError("Set up Mac blocking first.")
-    if any(x["profile"] == profile_id and x["until"] >= end for x in _locks()):
+    if _state().get("version", 0) < macguard.VERSION:
+        raise SocialLockError("Update Mac blocking first, with the button in this tab.")
+    if any(x["profile"] == profile_id and x["until"] >= end and (method == "timer" or "seal" in x) for x in _locks()):
         raise SocialLockError("It's already locked for longer than that.")
     rec = _record(p, end)
     if not rec["sites"] and not rec["apps"] and not rec["music"] and rec["youtube"] == "open":
         raise SocialLockError("This profile doesn't block anything yet.")
+    if method != "timer":
+        rec["seal"] = _seal(method, end, max(work, length))
     locks_dir().mkdir(parents=True, exist_ok=True)
-    for old in locks_dir().glob("*.json"):  # ended a week ago or more; the service has long forgotten them
-        try:
-            if (macguard.read(old) or {}).get("until", now) < now - 7 * 86400:
-                old.unlink()
-        except (OSError, TypeError):
-            pass
+    _tidy(now)
     name = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
     path = locks_dir() / f"{name}.json"
     core.write_atomic(path, json.dumps(rec, indent=1).encode())
@@ -252,3 +285,61 @@ def lock(profile_id: str, seconds: float, until: Optional[float] = None) -> dict
         time.sleep(0.2)
     path.unlink(missing_ok=True)  # or it would start later, by surprise
     raise SocialLockError("The background service didn't answer, so nothing is locked. Try setting up Mac blocking again.")
+
+
+def _tidy(now: float) -> None:
+    """Removes the files of locks that ended more than a day ago. The service has long forgotten them."""
+    on = {x["id"] for x in _locks()}
+    for f in locks_dir().iterdir():
+        try:
+            if f.stem not in on and f.is_file() and not f.is_symlink() and f.stat().st_mtime < now - 86400 and (macguard.read(f) or {}).get("until", 0) < now:
+                f.unlink()
+        except (OSError, TypeError):
+            pass
+
+
+# ------------------------------------------------------------------------------------------------ opening a sealed lock
+def _sealed(lock_id: str) -> dict:
+    for x in _locks():
+        if x["id"] == lock_id and "seal" in x:
+            return x
+    raise SocialLockError("That lock isn't on any more.")
+
+
+def _hand_over(lock_id: str, key: bytes) -> None:
+    core.write_atomic(locks_dir() / f"{lock_id}.key", json.dumps({"key": key.decode()}).encode())
+
+
+def _wait_until_over(lock_id: str) -> dict:
+    for _ in range(25):
+        if lock_id not in (_state().get("locks") or {}):
+            break
+        time.sleep(0.2)
+    return status()
+
+
+def solve(lock_id: str, pause: bool = False) -> dict:
+    """"Start Unlocking": this Mac starts (or resumes) solving the lock's puzzle in the background, or pauses it."""
+    x, pid = _sealed(lock_id), locks_dir() / f"{lock_id}.pid"
+    if "puzzle" not in x["seal"]:
+        raise SocialLockError("This lock has no puzzle. It opens on its date.")
+    if pause:
+        core.stop_solver(pid)
+    else:
+        core.start_solver(["mac-solve", lock_id], pid)
+    return status()
+
+
+def run_solver(lock_id: str) -> None:
+    x = _sealed(lock_id)
+    core.as_solver(locks_dir() / f"{lock_id}.pid", lambda: _hand_over(
+        lock_id, core.solve_puzzle(x["seal"]["puzzle"], locks_dir() / f"{lock_id}.progress", lambda *a: None)))
+
+
+def open_due() -> dict:
+    """The service opens a date seal by itself. If it can't reach drand but this app can, this helps it along."""
+    for x in _locks():
+        if "capsule" in x.get("seal", {}) and x["until"] <= time.time():
+            _hand_over(x["id"], core.tunlock(x["seal"]["capsule"].encode()))
+            _wait_until_over(x["id"])
+    return status()

@@ -249,23 +249,13 @@ def cmd_open(v: Vault, args) -> None:
 def cmd_solve(v: Vault, args) -> None:
     """Solves a vault's puzzle in the background (the app starts this for puzzle-sealed vaults). Resumable."""
     need_vault(v)
-    try:
-        os.nice(10)  # gentle: other apps come first
-    except OSError:
-        pass
-    import fcntl
-    with open(v.solver_pid_file, "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # only one solver per vault
-        except OSError:
-            return
-        lock.truncate(0)
-        lock.write(str(os.getpid()))
-        lock.flush()
-        try:
-            v.private_key(use_puzzle=True, report=lambda *a: None)
-        except KeyboardInterrupt:
-            pass
+    core.as_solver(v.solver_pid_file, lambda: v.private_key(use_puzzle=True, report=lambda *a: None))
+
+
+def cmd_mac_solve(v: Vault, args) -> None:
+    """Solves the puzzle of a sealed Mac lock in the background. Resumable."""
+    from . import mac
+    mac.run_solver(args.account or "")
 
 
 def cmd_relock(v: Vault, args) -> None:
@@ -401,7 +391,7 @@ def main(argv=None) -> None:
         return
     cmds = {"init": cmd_init, "add": cmd_add, "paste": cmd_paste, "status": cmd_status, "open": cmd_open,
             "relock": cmd_relock, "forget-previous": cmd_forget_previous, "sync": cmd_sync,
-            "install": cmd_install, "ui": cmd_ui, "bridge": cmd_bridge, "solve": cmd_solve, "phone-solve": cmd_phone_solve}
+            "install": cmd_install, "ui": cmd_ui, "bridge": cmd_bridge, "solve": cmd_solve, "phone-solve": cmd_phone_solve, "mac-solve": cmd_mac_solve}
     if args.command not in cmds:
         sys.exit(f"Unknown command {args.command!r}. Try: social-lock help")
     if args.command in ("add", "paste") and not args.account:

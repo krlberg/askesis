@@ -9,15 +9,20 @@ itself, and so does everything it changed. While a lock is on:
   * apps: closed when they run
   * YouTube: sent through askesis-tube on this Mac, which lets only learning videos (or no music) through
 
+A plain lock is a timer. A sealed lock only ends when this service gets the key that belongs to it. Nobody has that key
+while the lock is on: it's inside a drand time-lock, a puzzle, or both. Once the date has come, the service opens the
+time-lock itself; a solved puzzle is handed over as a file.
+
 Honest limit: whoever has the Mac's admin password can stop a root service. This is a strong speed bump, not a wall.
 
-    macguard.py install --watch DIR --tube FILE --user NAME      (root) install or update, and start
-    macguard.py uninstall                                        (root) refused while a lock is on
-    macguard.py run                                              what launchd runs
+    macguard.py install --watch DIR --tube FILE --tle FILE --user NAME  (root) install or update, and start
+    macguard.py uninstall                                               (root) refused while a lock is on
+    macguard.py run                                                     what launchd runs
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -32,7 +37,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 ENV = os.environ.get
 LABEL = "local.askesis.guard"
 HOME = Path(ENV("ASKESIS_GUARD_HOME", "/Library/Application Support/Askesis"))
@@ -47,6 +52,10 @@ LOOP4, LOOP6 = "127.77.0.1", "fd61:736b:6573::1"
 BEGIN, END = "# >>> Askesis lock: changes here are undone >>>", "# <<< Askesis lock <<<"
 SITE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
 BUNDLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9_-]+)+")
+METHODS = ("drand", "puzzle", "both")  # how a lock can be sealed
+DRAND = ("https://api.drand.sh/", "https://api2.drand.sh/", "https://api3.drand.sh/", "https://drand.cloudflare.com/")
+CHAIN = "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"
+KEEP_SITES = {u.split("/")[2] for u in DRAND}  # never blocked, or a sealed lock could never open
 MODES = ("open", "learning", "blocked")  # YouTube, from loose to strict
 TUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com")
 TUBE_REST = ("youtu.be", "music.youtube.com", "tv.youtube.com", "youtubekids.com", "www.youtubekids.com", "gaming.youtube.com",
@@ -125,13 +134,42 @@ def clean(rec: dict, now: float) -> dict | None:
         return None
     lock = {"until": float(until), "started": now,
             "profile": str(rec.get("profile") or "")[:80], "name": str(rec.get("name") or "")[:80],
-            "sites": _strings(rec.get("sites"), SITE.fullmatch, 2000),
+            "sites": _strings(rec.get("sites"), lambda s: SITE.fullmatch(s) and s not in KEEP_SITES, 2000),
             "apps": _strings(rec.get("apps"), lambda b: len(b) < 156 and BUNDLE.fullmatch(b) and b not in KEEP, 500),
             "youtube": rec.get("youtube") if rec.get("youtube") in MODES else "open", "music": rec.get("music") is True,
             "channels": _strings(rec.get("channels"), lambda c: 0 < len(c) <= 120 and c.isprintable(), 200)}
+    if rec.get("seal") is not None:
+        lock["seal"] = clean_seal(rec["seal"])
+        if lock["seal"] is None:
+            return None
     if any(s in TUBE_HOSTS for s in lock["sites"]):
         lock["youtube"] = "blocked"
     return lock if lock["sites"] or lock["apps"] or lock["music"] or lock["youtube"] != "open" else None
+
+
+def clean_seal(s) -> dict | None:
+    """What has to open before the lock ends. The puzzle is kept here too, so it can't get lost."""
+    if not isinstance(s, dict) or s.get("method") not in METHODS or not re.fullmatch(r"[0-9a-f]{64}", str(s.get("hash"))):
+        return None
+    capsule, puzzle, out = s.get("capsule"), s.get("puzzle"), {"method": s["method"], "hash": s["hash"]}
+    if s["method"] != "puzzle":
+        if not isinstance(capsule, str) or not 0 < len(capsule) < 8000 or not capsule.isascii():
+            return None
+        out["capsule"] = capsule
+    if s["method"] != "drand":
+        if not isinstance(puzzle, dict) or len(json.dumps(puzzle)) > 12000:
+            return None
+        out["puzzle"] = puzzle
+    return out
+
+
+def fits(seal: dict, key) -> bool:
+    return isinstance(key, str) and hashlib.sha256(key.strip().encode("utf-8", "replace")).hexdigest() == seal["hash"]
+
+
+def handed_over(st: dict, lock_id: str, seal: dict) -> bool:
+    """Whether the right key is in the folder: from a solved puzzle, or from the app."""
+    return fits(seal, (read(Path(st["watch"]) / f"{lock_id}.key") or {}).get("key"))
 
 
 def read(path: Path) -> dict | None:
@@ -172,12 +210,12 @@ def ingest(st: dict, now: float) -> bool:
         rec, lock_id = read(p), p.stem[:120]
         new = clean(rec, now) if rec else None
         old = st["locks"].get(lock_id)
-        if new is None:
+        if new is None or old is None and "seal" in new and handed_over(st, lock_id, new["seal"]):  # over already
             continue
         if old is None:
             st["locks"][lock_id] = new
             log(f"lock {lock_id} started: {len(new['sites'])} sites, {len(new['apps'])} apps, YouTube {new['youtube']}, "
-                f"{'no music, ' if new['music'] else ''}until {time.strftime('%Y-%m-%d %H:%M', time.localtime(new['until']))}")
+                f"{'no music, ' if new['music'] else ''}{'sealed: ' + new['seal']['method'] if 'seal' in new else 'timer'}, until {time.strftime('%Y-%m-%d %H:%M', time.localtime(new['until']))}")
             changed = True
             continue
         merged = dict(old, until=max(old["until"], new["until"]), music=old["music"] or new["music"],
@@ -188,7 +226,7 @@ def ingest(st: dict, now: float) -> bool:
         if merged != old:
             st["locks"][lock_id] = merged
             changed = True
-    for k in [k for k, v in st["locks"].items() if v["until"] <= now]:
+    for k in [k for k, v in st["locks"].items() if (handed_over(st, k, v["seal"]) if "seal" in v else v["until"] <= now)]:
         log(f"lock {k} ended")
         del st["locks"][k]
         changed = True
@@ -262,6 +300,11 @@ def apply_hosts(lines: list) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------ YouTube
+def nobody() -> dict:
+    """Runs a helper without any rights: it needs none."""
+    return {} if os.geteuid() else {"user": "nobody", "group": "nobody", "extra_groups": []}
+
+
 class Tube:
     """Keeps askesis-tube running with the current rules. If it can't, YouTube is simply unreachable during the lock."""
 
@@ -306,10 +349,9 @@ class Tube:
             socks = self._listen()
             if not socks:
                 return
-            who = {} if os.geteuid() else {"user": "nobody", "group": "nobody", "extra_groups": []}  # it needs no rights at all
             fds = [s.fileno() for s in socks]
             self.proc = subprocess.Popen([str(HOME / "askesis-tube"), "serve", "-fds", ",".join(map(str, fds))], stdin=subprocess.PIPE,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=fds, cwd="/", env={}, **who)
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=fds, cwd="/", env={}, **nobody())
             self.proc.stdin.write(json.dumps({"cert": (CERTS / "youtube.pem").read_text(), "key": (CERTS / "youtube.key").read_text(),
                                               "rules": want}).encode() + b"\n")
             self.proc.stdin.flush()  # and stays open: when this service stops, so does the filter
@@ -332,6 +374,47 @@ class Tube:
         for s in self.sockets:
             s.close()
         self.sockets = []
+
+
+# ------------------------------------------------------------------------------------------------ drand
+class Opener:
+    """Opens the time-lock of a sealed lock once its date has come. Before that, drand hasn't published what it takes,
+    whatever this Mac's clock says."""
+
+    def __init__(self):
+        self.job, self.tries, self.next = None, {}, {}
+
+    def tick(self, locks: dict, now: float) -> str:
+        """The lock that just opened, or nothing."""
+        if self.job is None:
+            for k, v in locks.items():
+                if "capsule" in v.get("seal", {}) and v["until"] <= now and self.next.get(k, 0) <= time.monotonic():
+                    self.start(k, v["seal"])
+                    break
+            return ""
+        lock_id, proc, started = self.job
+        if proc.poll() is None:
+            if time.monotonic() - started > 25:
+                proc.kill()
+            return ""
+        self.job = None
+        key = proc.stdout.read(200).decode("ascii", "replace")
+        proc.stdout.close()
+        self.tries[lock_id] = self.tries.get(lock_id, 0) + 1
+        self.next[lock_id] = time.monotonic() + min(60, 3 * self.tries[lock_id])
+        return lock_id if lock_id in locks and fits(locks[lock_id]["seal"], key) else ""
+
+    def start(self, lock_id: str, seal: dict) -> None:
+        self.next[lock_id] = time.monotonic() + 30
+        try:
+            server = DRAND[self.tries.get(lock_id, 0) % len(DRAND)]
+            proc = subprocess.Popen([str(HOME / "tle"), "-n", server, "-c", CHAIN, "-d"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, cwd="/", env={}, **nobody())
+            self.job = (lock_id, proc, time.monotonic())
+            proc.stdin.write(seal["capsule"].encode())
+            proc.stdin.close()
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            log(f"can't ask drand: {e!r}")
 
 
 # ------------------------------------------------------------------------------------------------ apps
@@ -416,12 +499,16 @@ def reset_browsers() -> None:
 # ------------------------------------------------------------------------------------------------ the loop
 class Guard:
     def __init__(self, clock: Clock | None = None):
-        self.st, self.clock, self.tube = load(), clock or Clock(), Tube()
+        self.st, self.clock, self.tube, self.opener = load(), clock or Clock(), Tube(), Opener()
 
     def tick(self) -> None:
         now = self.clock.now()
         before = len(self.st["locks"])
-        if ingest(self.st, now):
+        opened = self.opener.tick(self.st["locks"], now)
+        if opened:
+            log(f"lock {opened} opened: its date has come")
+            del self.st["locks"][opened]
+        if ingest(self.st, now) or opened:
             save(self.st)
         r = rules(self.st)
         filtered = r["youtube"] == "learning" or (r["music"] and r["youtube"] == "open")
@@ -464,7 +551,7 @@ def put(src: Path, dst: Path) -> None:
     os.replace(tmp, dst)
 
 
-def install(watch: str, tube: str, user: str) -> None:
+def install(watch: str, tube: str, tle: str, user: str) -> None:
     need_root()
     folder, owner = Path(watch), pwd.getpwnam(user)
     if not folder.is_dir() or folder.is_symlink() or folder.stat().st_uid != owner.pw_uid:
@@ -475,6 +562,7 @@ def install(watch: str, tube: str, user: str) -> None:
         os.chmod(d, 0o755)
     put(Path(__file__).resolve(), HOME / "macguard.py")
     put(Path(tube).resolve(), HOME / "askesis-tube")
+    put(Path(tle).resolve(), HOME / "tle")
     if not (CERTS / "youtube.key").exists() or time.time() - (CERTS / "youtube.key").stat().st_mtime > 700 * 86400:
         subprocess.run([str(HOME / "askesis-tube"), "cert", str(CERTS)], check=True, timeout=30)
     st = load()
@@ -496,13 +584,13 @@ def install(watch: str, tube: str, user: str) -> None:
 
 def uninstall() -> None:
     need_root()
-    if any(v["until"] > time.time() for v in load()["locks"].values()):
+    if any(v["until"] > time.time() or "seal" in v for v in load()["locks"].values()):
         sys.exit("A lock is on. You can remove this when it has ended.")
     launchctl("bootout", f"system/{LABEL}")
     apply_hosts([])
     for kind, addr in (("inet", LOOP4), ("inet6", LOOP6)):
         subprocess.run(["/sbin/ifconfig", "lo0", kind, addr, "-alias"], capture_output=True, timeout=10)
-    for p in (PLIST, HOME / "macguard.py", HOME / "askesis-tube", CERTS / "youtube.key", CERTS / "youtube.pem", CERTS / "root.pem", STATE):
+    for p in (PLIST, HOME / "macguard.py", HOME / "askesis-tube", HOME / "tle", CERTS / "youtube.key", CERTS / "youtube.pem", CERTS / "root.pem", STATE):
         p.unlink(missing_ok=True)
     print("ok")
 
@@ -511,13 +599,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("install")
-    for a in ("--watch", "--tube", "--user"):
+    for a in ("--watch", "--tube", "--tle", "--user"):
         i.add_argument(a, required=True)
     sub.add_parser("uninstall")
     sub.add_parser("run")
     a = ap.parse_args()
     if a.cmd == "install":
-        install(a.watch, a.tube, a.user)
+        install(a.watch, a.tube, a.tle, a.user)
     elif a.cmd == "uninstall":
         uninstall()
     else:

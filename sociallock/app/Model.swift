@@ -524,25 +524,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Opens the lock sheet. `quick`: just make a password and paste it (mailboxes). `finish`: sign out of a mailbox.
-    func startLock(_ account: String? = nil, in vaultName: String? = nil, quick: Bool = false, finish: Bool = false,
-                   relockWith: SealChoice? = nil) {
-        let v = account.map { self.vaultName(for: $0) } ?? vaultName ?? "social"
-        let flow = LockFlow(model: self, vault: v)
-        if let account {
-            let list = v == "backup" ? backup : main
-            let info = list.accounts[account]
-            flow.account = account
-            flow.login = info?.login ?? ""
-            flow.mailbox = list.mailboxOf(account) ?? ""
-            flow.quick = true  // every account: make a password, paste it, done
-            flow.finishing = finish
-            flow.signUp = false
-            if let d = info?.unlockDate, info?.vault != nil { flow.choice.date = d }
-            flow.relockWith = relockWith
-            flow.step = finish ? .logout : .password
-        }
+    /// Opens the lock sheet: make a password, paste it, done.
+    func startLock(_ account: String, relockWith: SealChoice? = nil) {
+        let v = vaultName(for: account)
+        let info = (v == "backup" ? backup : main).accounts[account]
+        let flow = LockFlow(model: self, vault: v, account: account)
+        flow.login = info?.login ?? ""
+        if let d = info?.unlockDate, info?.vault != nil { flow.choice.date = d }
+        flow.relockWith = relockWith
         lockFlow = flow
+    }
+
+    /// A mailbox you had stayed signed in to for the codes.
+    func signedOut(_ account: String) {
+        run { try await self.callStatus("account", ["vault": self.vaultName(for: account) == "backup" ? "backup" : "social", "account": account, "stage": ""]) }
     }
 
     /// Archives every vault (nothing is deleted; they still open on their dates) and starts an empty list.
@@ -672,6 +667,13 @@ enum Words {
         let f = DateFormatter()
         f.timeStyle = .short
         return f.string(from: d)
+    }
+
+    /// A round length: "45 minutes", "1 hour", "3 days".
+    static func length(_ seconds: Double) -> String {
+        func of(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        let m = max(1, Int((seconds / 60).rounded()))
+        return m < 60 ? of(m, "minute") : m < 1440 ? of(Int((Double(m) / 60).rounded()), "hour") : of(Int((Double(m) / 1440).rounded()), "day")
     }
 
     static func when(_ d: Date, year: Bool = false) -> String { "\(date(d, year: year)) at \(time(d))" }

@@ -21,8 +21,10 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import string
 import subprocess
+import sys
 import tempfile
 import time
 import contextlib
@@ -47,7 +49,6 @@ PERIOD = 3
 ENDPOINTS = [e for e in ENV("SOCIALLOCK_DRAND", "").split(",") if e] or [
     "https://api.drand.sh/", "https://api2.drand.sh/", "https://api3.drand.sh/", "https://drand.cloudflare.com/"]
 
-MIN_PUZZLE_DAYS = 60.0
 FALLBACK_RATE = 357_925  # squarings/s with gmpy2 on an Apple silicon Mac (measured)
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 OWN_PREFIX = "own-"  # a vault that holds one account under its own date: own-<account>
@@ -365,6 +366,76 @@ def solve_puzzle(puzzle: dict, progress_file: Path, report: Callable[[float, flo
     return aes_decrypt(puzzle["ciphertext"], _puzzle_password(int(x), n))
 
 
+def puzzle_progress(puzzle: dict, progress_file: Path) -> Optional[float]:
+    """How much of a puzzle this Mac has solved (None if it hasn't started)."""
+    try:
+        st = json.loads(progress_file.read_text())
+        return st["done"] / int(puzzle["T"]) if st.get("n") == puzzle["n"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None  # unreadable: treated as not started (the solver resumes from its own last save)
+
+
+def solver_running(pid_file: Path) -> bool:
+    """A solver holds a lock on its pid file while it runs (pid numbers alone can be reused)."""
+    try:
+        with open(pid_file, "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return False
+
+
+def start_solver(command: List[str], pid_file: Path) -> None:
+    """Runs a `social-lock` solve command detached, so it keeps going after the app quits."""
+    if solver_running(pid_file):
+        return
+    fast = STORE.parent / "focuslock/venv/bin/python"  # optional: a Python with gmpy2 solves about 4x faster
+    subprocess.Popen([str(fast) if fast.exists() else sys.executable, "-m", "sociallock", *command], cwd=str(TOOL_DIR),
+                     env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(20):  # wait briefly for it to say it's running
+        if solver_running(pid_file):
+            break
+        time.sleep(0.05)
+
+
+def stop_solver(pid_file: Path) -> None:
+    try:
+        pid = int(pid_file.read_text().strip())
+        if solver_running(pid_file):
+            os.kill(pid, signal.SIGINT)  # the solver saves its progress on Ctrl-C
+    except (OSError, ValueError):
+        pass
+    for _ in range(40):
+        if not solver_running(pid_file):
+            break
+        time.sleep(0.05)
+
+
+def as_solver(pid_file: Path, work: Callable[[], None]) -> None:
+    """The solver itself: gentle, only one at a time, and it can be paused."""
+    try:
+        os.nice(10)  # other apps come first
+    except OSError:
+        pass
+    with open(pid_file, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        lock.truncate(0)
+        lock.write(str(os.getpid()))
+        lock.flush()
+        try:
+            work()
+        except KeyboardInterrupt:
+            pass
+
+
 # ----------------------------------------------------------------------------------- vault
 # A second lock inside the seal, set by the app (plain.py): what gets sealed is first encrypted with the vault key,
 # so once the date comes it still takes Touch ID or the paper recovery key. Neither one opens anything early.
@@ -544,7 +615,7 @@ class Vault:
         """Makes a fresh vault. `method`:
           "drand"  opens at `unlock_ts` (drand time-lock only)
           "puzzle" opens after about `puzzle_days` of computing on this Mac (no date, no drand)
-          "both"   opens at `unlock_ts`, with a puzzle of `puzzle_days` as a backup door if drand is gone
+          "both"   opens at `unlock_ts`, with a puzzle of `puzzle_days` (as long as the lock, unless given) as a backup door if drand is gone
         `accounts` carries over names/logins on re-lock."""
         if self.exists:
             raise SocialLockError(f"A vault named {self.name!r} already exists.")
@@ -569,7 +640,7 @@ class Vault:
         detox_days = (unlock_ts - now) / 86400
         if method == "both":
             if puzzle_days is None:
-                puzzle_days = max(MIN_PUZZLE_DAYS, 2 * detox_days)
+                puzzle_days = detox_days
             if puzzle_days < detox_days:  # a backup door that opens first would be a shortcut
                 raise SocialLockError(f"The backup puzzle has to take at least as long as the lock "
                                       f"({detox_days:.1f} days), or it would be a shortcut.")
@@ -616,33 +687,17 @@ class Vault:
 
     def puzzle_fraction(self) -> Optional[float]:
         """How much of the puzzle this Mac has solved (None if it isn't being solved)."""
-        if not self.progress_file.exists() or not (self.path / "puzzle.json").exists():
-            return None
         try:
-            st = json.loads(self.progress_file.read_text())
-            puzzle = json.loads((self.path / "puzzle.json").read_text())
-            if st.get("n") != puzzle["n"]:
-                return None
-            return st["done"] / int(puzzle["T"])
-        except (OSError, ValueError, KeyError):
-            return None  # unreadable: treated as not started (the solver resumes from its own last save)
+            return puzzle_progress(json.loads((self.path / "puzzle.json").read_text()), self.progress_file)
+        except (OSError, ValueError):
+            return None
 
     @property
     def solver_pid_file(self) -> Path:
         return self.path.with_name(self.path.name + "-solver.pid")
 
     def solving(self) -> bool:
-        """A solver holds a lock on its pid file while it runs (pid numbers alone can be reused)."""
-        try:
-            with open(self.solver_pid_file, "a") as f:
-                try:
-                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    return True
-                fcntl.flock(f, fcntl.LOCK_UN)
-                return False
-        except OSError:
-            return False
+        return solver_running(self.solver_pid_file)
 
     def siblings(self) -> List["Vault"]:
         """The other vaults next to this one (not the ones being replaced or made)."""

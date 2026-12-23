@@ -6,7 +6,7 @@
 |---|---|
 | **Date** | Timelock encryption with [drand](https://drand.love), a public randomness network run by independent organisations. The value that completes the key is only published at that time. |
 | **Puzzle** | An RSW time-lock puzzle: a long chain of squarings that can't be split between computers. It counts days of computing, not days on the calendar. |
-| **Both** (default) | The date, with the puzzle as a way in if drand ever disappears. The puzzle has to take at least as long as the lock. |
+| **Both** (default) | The date, with the puzzle as a way in if drand ever disappears. The puzzle takes as long as the lock, or longer if you choose. |
 
 You can also keep a password unsealed: encrypted, copied when you need it, never shown.
 
@@ -29,12 +29,19 @@ You can also keep a password unsealed: encrypted, copied when you need it, never
 
 ## The Mac tab
 
-A profile is a list of apps, websites and YouTube rules. Locking it can't be undone before the time you chose, only made longer (5 minutes to 90 days). It ends by itself.
+A profile is a list of apps, websites and YouTube rules. Locking it can't be undone before the time you chose, only made longer (5 minutes to 90 days).
+
+| Seal | How it ends |
+|---|---|
+| None, just a timer | The service counts down and ends the lock. |
+| By date | The key that ends it is time-locked with drand, like a password. The service opens it on the date. |
+| By a puzzle | The key is inside a puzzle as long as the lock. It starts when you ask. |
+| By date, with puzzle backup | Either one. |
 
 - **One setup.** A small background service runs as root, because only root can block a site for every browser. macOS asks for your password; Askesis never sees it. You can remove the service in the same tab when no lock is on.
 - **Websites** are blocked in `/etc/hosts`, below every browser and extension. Your own lines in that file stay.
 - **Apps** are asked to quit, then closed whenever they open.
-- **YouTube: Learning Only** sends YouTube through a filter on your own Mac. It plays videos that YouTube itself labels *Education* or *Science & Technology*, plus channels you allow, and hides the home feed and Shorts. "Music" also closes music videos.
+- **YouTube: Learning Only** sends YouTube through a filter on your own Mac. It plays videos that YouTube itself labels *Education* or *Science & Technology*, plus channels you allow, and hides the home feed and Shorts. "Music" closes music videos on YouTube too, by YouTube's label and by the title.
 - **The certificate.** To read YouTube's labels the filter needs a certificate that your Mac trusts. It is made on your Mac, works only for `youtube.com` and `youtube-nocookie.com`, and the key that signed it is thrown away. The filter runs without any rights, and nothing it sees is stored or sent anywhere.
 
 What it can't do:
@@ -67,7 +74,7 @@ They use throwaway folders and accounts, a pretend hosts file and a throwaway ap
 
 ```bash
 swiftc -O -swift-version 5 sociallock/app/VaultCrypto.swift sociallock/app/Crypt/main.swift -o bin/askesis-crypt
-for t in protect safety dates ui e2e phone mac; do python3 tests/test_$t.py; done
+for t in protect safety dates ui e2e phone mac mac_seals; do python3 tests/test_$t.py; done
 (cd sociallock/tube && go test .)
 ```
 

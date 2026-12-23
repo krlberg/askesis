@@ -1,117 +1,58 @@
 // Askesis: locking one account, step by step, in a sheet.
-// Social accounts get the full walk-through; mailboxes get the short "New Password" one.
 
 import SwiftUI
 
 @MainActor
 final class LockFlow: ObservableObject, Identifiable {
-    enum Step: Int, CaseIterable { case account, prepare, password, confirm, signedIn, logout, done, failed }
+    enum Step: Int { case password, confirm, done, failed }
 
     let id = UUID()
     unowned let model: AppModel
     var vault: String
-    @Published var step: Step = .account
-    @Published var account = ""
-    @Published var otherName = ""
+    let account: String
+    @Published var step: Step = .password
     @Published var login = ""
-    @Published var mailbox = ""
-    @Published var ticked: Set<String> = []
     @Published var entryId: String?
     @Published var hasCurrent = false
     @Published var copiedNew = false
     @Published var copiedCurrent = false
     @Published var working = false
-    @Published var forward = true
-    @Published var signUp = false        // a mailbox: you stay signed in for the codes, and sign out later
     @Published var saved: [String] = []  // copy folders the new password was saved to (and verified)
     @Published var expected: [String] = []
     @Published var choice = SealChoice() // sealed (date / puzzle / both) or saved plainly (Mac + iCloud)
     @Published var plainMode = false     // this password was saved plainly, not sealed
-    var finishing = false                // signing out of a mailbox once its accounts are locked
-    var quick = false                    // just "make a password, paste it, done"
     var relockWith: SealChoice?          // lock an open account again with a NEW password: make its new vault first
 
-    init(model: AppModel, vault: String) {
+    init(model: AppModel, vault: String, account: String) {
         self.model = model
         self.vault = vault
-        if vault == "backup" { account = "tuta" }
+        self.account = account
         let main = model.main.unlockDate
         choice.date = main > Date().addingTimeInterval(3600) ? main : Date().addingTimeInterval(7 * 86400)
-        choice.puzzleDays = max(60, choice.dateDays * 2)
     }
 
     /// The account list (with each account's facts): the backup vault's for Tuta, else the main vault's.
     var vaultInfo: VaultInfo { vault == "backup" ? model.backup : model.main }
-    var platform: Platform { account.isEmpty || account == "other" ? Platform.of("?") : vaultInfo.platform(account) }
-    var isSocial: Bool { vault == "social" && !account.isEmpty && !vaultInfo.isMailbox(isOther ? resolvedName : account) }
-    var choices: [String] {
-        vault == "backup" ? ["tuta"]
-            : Array(NSOrderedSet(array: model.main.pendingRelock + model.main.socialKeys + model.main.mailboxKeys)) as? [String] ?? Platform.order
-    }
-    var isOther: Bool { account == "other" }
-    var resolvedName: String { (isOther ? otherName : account).trimmingCharacters(in: .whitespaces).lowercased() }
-    var nameIsValid: Bool { resolvedName.range(of: "^[a-z0-9][a-z0-9_-]{0,29}$", options: .regularExpression) != nil }
-
-    var isMailboxAccount: Bool { account == "tuta" || (!account.isEmpty && vaultInfo.isMailbox(account)) }
-    private var mailboxWords: String { vaultInfo.mailboxText(vaultInfo.mailboxOf(account) ?? "proton") }
+    var platform: Platform { vaultInfo.platform(account) }
+    var isMailboxAccount: Bool { account == "tuta" || vaultInfo.isMailbox(account) }
 
     /// How it's sealed can still be chosen: nothing is sealed for it yet, and it isn't being re-locked
     /// with the main vault or living in the backup vault (Tuta).
     var canChooseSeal: Bool {
-        guard vault != "backup", !account.isEmpty, !isOther || nameIsValid else { return false }
-        let key = isOther ? resolvedName : account
-        let info = vaultInfo.accounts[key]
-        if model.main.pendingRelock.contains(key) { return false }
+        guard vault != "backup" else { return false }
+        let info = vaultInfo.accounts[account]
+        if model.main.pendingRelock.contains(account) { return false }
         return (info?.passwords ?? 0) == 0 && (info?.other ?? 0) == 0
     }
-
-    var checklist: [CheckItem] {
-        if step == .logout { return finishing ? platform.finishItems(mailbox: mailboxWords) : platform.logoutItems }
-        return platform.prepItems(mailbox: mailboxWords)
-    }
-    var allTicked: Bool { checklist.allSatisfy { ticked.contains($0.id) } }
 
     /// Leaving now would drop a password the site may already have.
     var midChange: Bool { entryId != nil && (step == .password || step == .confirm) }
 
     func go(_ s: Step) {
-        forward = s.rawValue >= step.rawValue
-        withAnimation(.smooth(duration: 0.3)) { step = s; ticked = [] }
+        withAnimation(.smooth(duration: 0.3)) { step = s }
     }
 
     private var factsVault: String { vault == "backup" ? "backup" : "social" }  // where account facts are kept
-
-    func next() {
-        switch step {
-        case .account:
-            guard nameIsValid else { return }
-            account = resolvedName
-            // Remember the login (and which mailbox it uses) before anything is sealed.
-            var fields: [String: Any] = ["vault": factsVault, "account": account, "login": login]
-            if isSocial && !mailbox.isEmpty { fields["mailbox"] = mailbox }
-            working = true
-            model.run {
-                defer { self.working = false }
-                try await self.model.callStatus("account", fields)
-                self.go(.prepare)
-            }
-        case .prepare: go(.password)
-        case .password: go(.confirm)
-        case .logout:
-            guard finishing else { go(.done); return }
-            working = true
-            model.run {
-                defer { self.working = false }
-                try await self.model.callStatus("account", ["vault": self.factsVault, "account": self.account, "stage": ""])
-                self.go(.done)
-            }
-        default: break
-        }
-    }
-
-    func back() {
-        if step == .prepare { go(.account) }
-    }
 
     /// Makes the new password and keeps it the chosen way, before it's ever used, so it can't get lost.
     func makePassword() {
@@ -120,14 +61,13 @@ final class LockFlow: ObservableObject, Identifiable {
         model.run {
             defer { self.working = false }
             try self.model.needProtection()
-            if self.quick {  // make sure it's on the list (as a mailbox), with its address
-                var facts: [String: Any] = ["vault": self.factsVault, "account": key, "login": self.login]
-                if self.isMailboxAccount && self.factsVault == "social" {
-                    facts["role"] = "mailbox"
-                    facts["provider"] = Platform.all[self.platform.key] != nil ? self.platform.key : "mail"
-                }
-                try await self.model.callStatus("account", facts)
+            // Make sure it's on the list (as a mailbox), with its address.
+            var facts: [String: Any] = ["vault": self.factsVault, "account": key, "login": self.login]
+            if self.isMailboxAccount && self.factsVault == "social" {
+                facts["role"] = "mailbox"
+                facts["provider"] = Platform.all[self.platform.key] != nil ? self.platform.key : "mail"
             }
+            try await self.model.callStatus("account", facts)
             if !seal {
                 let r = try await self.model.call("save", ["vault": self.factsVault, "account": key, "login": self.login],
                                                   as: SealReply.self)
@@ -191,15 +131,8 @@ final class LockFlow: ObservableObject, Identifiable {
             }
             self.model.clipUntil = nil
             self.entryId = nil
-            if ok && self.signUp {
-                // In use, but you stay signed in for the codes until its accounts are locked.
-                try await self.model.callStatus("account", ["vault": self.factsVault, "account": self.account, "stage": "signed-in"])
-                self.go(.signedIn)
-                Epictetus.smile()
-            } else {
-                self.go(ok ? (self.quick ? .done : .logout) : .failed)
-                if ok { Epictetus.smile() }
-            }
+            self.go(ok ? .done : .failed)
+            if ok { Epictetus.smile() }
         }
     }
 
@@ -213,19 +146,9 @@ final class LockFlow: ObservableObject, Identifiable {
     }
 
     func restart() {
-        let a = account, q = quick, v = vault.hasPrefix("own-") ? "social" : vault
+        let a = account
         model.lockFlow = nil
-        DispatchQueue.main.async { self.model.startLock(a, in: v, quick: q) }
-    }
-
-    func sealRecoveryCode() {
-        model.lockFlow = nil
-        DispatchQueue.main.async { self.model.sealTextFor = SealTarget(vault: self.factsVault, account: self.account) }
-    }
-
-    func another() {
-        model.lockFlow = nil
-        DispatchQueue.main.async { self.model.startLock(nil, in: "social") }
+        DispatchQueue.main.async { self.model.startLock(a) }
     }
 }
 
@@ -239,24 +162,21 @@ struct LockSheet: View {
     @State private var askSeal = false
 
     private var name: String { flow.account == "tuta" ? "Tuta" : flow.platform.label }
-    private var title: String {
-        flow.finishing ? "Sign Out of \(name)" : flow.account.isEmpty ? "New Password" : "New Password for \(name)"
-    }
     private var sealing: Bool { flow.relockWith != nil || !flow.canChooseSeal || flow.choice.seal }
     private var opensText: String {
         let c = flow.relockWith ?? flow.choice
         switch c.method {
-        case "puzzle": return "It opens after about \(Int(c.puzzleDays)) days of computing, once you start unlocking."
+        case "puzzle": return "It opens after \(c.computing), once you start unlocking."
         default: return "You can't open it before \(Words.when(c.date, year: true))."
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if flow.step == .done || flow.step == .signedIn {
+            if flow.step == .done {
                 doneView.frame(maxHeight: .infinity)
             } else {
-                SheetHeader(title: title, platform: flow.account.isEmpty || flow.isOther ? nil : flow.platform)
+                SheetHeader(title: "New Password for \(name)", platform: flow.platform)
                 Form { content }
             }
             footer
@@ -283,8 +203,6 @@ struct LockSheet: View {
 
     @ViewBuilder private var content: some View {
         switch flow.step {
-        case .account: accountStep
-        case .prepare: checklistStep(footer: "Do these on \(name) first. Nothing changes here yet.")
         case .password: passwordStep
         case .confirm:
             Section {
@@ -292,33 +210,12 @@ struct LockSheet: View {
             } footer: {
                 Text("The clipboard is cleared either way.")
             }
-        case .signedIn, .done: EmptyView()
+        case .done: EmptyView()
         case .failed:
             Section {
                 Text("The new password is kept anyway, in case the site did take it. Your current password still works if the change didn't go through.")
                     .fixedSize(horizontal: false, vertical: true)
             } header: { Text("Didn't Work") }
-        case .logout: checklistStep(footer: flow.finishing ? "Every account that uses \(name) is locked, so it's time to close it too."
-                                                           : "Last: make sure nothing is still signed in.")
-        }
-    }
-
-    @ViewBuilder private var accountStep: some View {
-        Section {
-            PencilPicker(title: "Account", selection: $flow.account,
-                         options: flow.choices.map { ($0, flow.vaultInfo.platform($0).label) } + (flow.vault != "backup" ? [("other", "Other")] : []))
-            if flow.isOther {
-                PencilField(title: "Name", text: $flow.otherName, prompt: "e.g. reddit")
-            }
-            PencilField(title: flow.isMailboxAccount ? "Address" : "Username or Email", text: $flow.login, prompt: "Optional")
-        }
-    }
-
-    private func checklistStep(footer: String) -> some View {
-        Section {
-            ForEach(flow.checklist) { item in CheckRow(item: item, flow: flow) }
-        } footer: {
-            Text(footer)
         }
     }
 
@@ -334,15 +231,6 @@ struct LockSheet: View {
             } else {
                 let v = flow.model.vault(flow.vault)
                 Section { LabeledContent("Sealed Until", value: Words.when(v.unlockDate)) }
-            }
-            Section {
-                ForEach(flow.platform.prepItems(mailbox: "your email").dropLast() + flow.platform.logoutItems) { item in
-                    CheckRow(item: item, flow: flow)
-                }
-            } header: {
-                Text("Checklist for \(name)")
-            } footer: {
-                Text("If your browser offers to save it, choose Never.")
             }
         } else {
             Section {
@@ -376,7 +264,7 @@ struct LockSheet: View {
 
     private var doneView: some View {
         let v = flow.model.vault(flow.vault)
-        return Poster(title: flow.plainMode ? "\(name)'s Password Is Saved" : flow.finishing ? "\(name) Is Locked and Signed Out" : "\(name) Is Locked",
+        return Poster(title: flow.plainMode ? "\(name)'s Password Is Saved" : "\(name) Is Locked",
                       text: flow.plainMode ? "Copy it from Askesis any time."
                           : v.method == "puzzle" ? "It opens after about \(Int(v.puzzleDays ?? 0)) days of computing, once you start unlocking."
                           : "Until \(Words.when(v.unlockDate)).") {
@@ -388,10 +276,9 @@ struct LockSheet: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            if flow.step == .prepare { Button("Back") { flow.back() } }
             Spacer()
             switch flow.step {
-            case .done, .signedIn:
+            case .done:
                 Button("Done") { flow.cancel() }.buttonStyle(.shaded).keyboardShortcut(.defaultAction)
             case .failed:
                 Button("Close") { flow.cancel() }
@@ -410,32 +297,13 @@ struct LockSheet: View {
             default:
                 Button("Cancel") { if flow.midChange { askCancel = true } else { flow.cancel() } }
                     .keyboardShortcut(.cancelAction)
-                if let label = nextLabel {
-                    Button(label) { flow.next() }.buttonStyle(.shaded).keyboardShortcut(.defaultAction).disabled(!nextEnabled)
-                }
+                Button("Next") { flow.go(.confirm) }.buttonStyle(.shaded).keyboardShortcut(.defaultAction).disabled(!flow.copiedNew)
             }
         }
         .controlSize(.large)
         .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 24)
     }
 
-    private var nextLabel: String? {
-        switch flow.step {
-        case .account, .prepare: return "Next"
-        case .password: return "Next"
-        case .logout: return flow.finishing ? "Signed Out" : "Done"
-        default: return nil
-        }
-    }
-
-    private var nextEnabled: Bool {
-        switch flow.step {
-        case .account: return !flow.account.isEmpty && flow.nameIsValid && !flow.working
-        case .prepare, .logout: return flow.allTicked && !flow.working
-        case .password: return flow.copiedNew
-        default: return false
-        }
-    }
 }
 
 /// Where a new password was kept: sealed (this Mac + each copy) or saved (this Mac, Documents, iCloud Drive).
@@ -461,38 +329,5 @@ struct SavedRow: View {
         if let i = parts.lastIndex(of: "Askesis"), i > 0 { return parts[i - 1] }
         let last = (p as NSString).lastPathComponent
         return last.hasPrefix("SocialLock") ? "a copy folder" : last
-    }
-}
-
-/// One step of a checklist: a checkbox, the step in body text, and where to find it underneath, all left-aligned.
-struct CheckRow: View {
-    let item: CheckItem
-    @ObservedObject var flow: LockFlow
-
-    var body: some View {
-        let on = flow.ticked.contains(item.id)
-        Button {
-            if on { flow.ticked.remove(item.id) } else { flow.ticked.insert(item.id) }
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                TickBox(on: on, seed: item.id.seed)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.text)
-                        .foregroundStyle(on ? Ink.soft : Ink.dark)
-                    if !item.hint.isEmpty {
-                        Text(item.hint).font(.text(13)).foregroundStyle(Ink.soft)
-                    }
-                }
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(on ? [.isSelected] : [])
-        .accessibilityHint("Marks this step done")
     }
 }

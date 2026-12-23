@@ -175,6 +175,11 @@ def main():
             break
         time.sleep(0.2)
     ok((v.puzzle_fraction() or 0) >= 1 and not v.solving(), f"two solvers started at once finish cleanly ({v.puzzle_fraction()}, {v.solving()}, {[p.returncode for p in procs]})")
+    asked, make = [], core.make_puzzle
+    core.make_puzzle = lambda pem, days: asked.append(days) or make(pem, days)
+    core.Vault("own-length").create(time.time() + 5 * 86400, method="both")
+    core.make_puzzle = make
+    ok(len(asked) == 1 and abs(asked[0] - 5) < 0.01, "a backup puzzle is as long as the lock unless you choose")
     print(f"\nALL {n} SAFETY CHECKS PASSED")
 
 

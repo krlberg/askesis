@@ -52,6 +52,11 @@ func TestRules(t *testing.T) {
 		{"an allowed channel", learn, "Gaming", "Let's play", "friend", true},
 		{"music", quietOnly, "Music", "A song", "someone", false},
 		{"music under another label", quietOnly, "Entertainment", "Artist - Song (Official Video)", "someone", false},
+		{"a playlist under another label", quietOnly, "People & Blogs", "Summer Playlist 2026", "someone", false},
+		{"study music labelled as learning", quietOnly, "Education", "3 Hours of Study Music", "someone", false},
+		{"lofi", quietOnly, "Entertainment", "lofi beats to relax to", "someone", false},
+		{"a lecture about music", quietOnly, "Education", "Why music gives you chills, with remix examples", "someone", true},
+		{"a programming playlist", quietOnly, "Education", "Python course, full playlist", "someone", true},
 		{"anything else without music", quietOnly, "Gaming", "Let's play", "someone", true},
 	} {
 		if got, why := c.r.allows(video{id: "x", title: c.title, handle: c.handle, category: c.category}); got != c.want {

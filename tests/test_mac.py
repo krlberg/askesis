@@ -16,7 +16,7 @@ TMP = Path(tempfile.mkdtemp(prefix="askesis-mac-test-"))
 PORT = 20000 + os.getpid() % 20000
 HOSTS = TMP / "hosts"
 os.environ.update(SOCIALLOCK_STORE=str(TMP / "store"), SOCIALLOCK_COPY_DIRS=str(TMP / "docs"), ASKESIS_GUARD_HOME=str(TMP / "guard"), ASKESIS_GUARD_HOSTS=str(HOSTS),
-                  ASKESIS_GUARD_TEST_PORT=str(PORT), ASKESIS_GUARD_TICK="0.2", ASKESIS_GUARD_GRACE="2", ASKESIS_ADULT_FILTER=str(TMP / "adult.plist"), PYTHONDONTWRITEBYTECODE="1")
+                  ASKESIS_GUARD_TEST_PORT=str(PORT), ASKESIS_GUARD_TICK="0.2", ASKESIS_GUARD_GRACE="2", ASKESIS_MAC_MIN="80", SOCIALLOCK_PUZZLE_T="300000", PYTHONDONTWRITEBYTECODE="1")
 sys.path.insert(0, str(ROOT))
 from sociallock import core, mac, macguard  # noqa: E402
 n = 0
@@ -64,12 +64,18 @@ def start_guard():
     return subprocess.Popen([sys.executable, "-B", str(ROOT / "sociallock/macguard.py"), "run"])
 
 
-def main():
+def set_up():
     HOSTS.write_text(PLAIN)
     home = TMP / "guard"
     (home / "youtube").mkdir(parents=True)
-    shutil.copy2(ROOT / "bin/askesis-tube", home / "askesis-tube")
+    for tool in ("askesis-tube", "tle"):
+        shutil.copy2(ROOT / "bin" / tool, home / tool)
     subprocess.run([str(home / "askesis-tube"), "cert", str(home / "youtube")], check=True)
+    return home
+
+
+def main():
+    home = set_up()
 
     ok(((home / "youtube/youtube.key").stat().st_mode & 0o777) == 0o600, "the filter's key can only be read by the service")
 
@@ -77,9 +83,8 @@ def main():
     s = mac.status()
     ok([p["name"] for p in s["profiles"]] == ["Deep Work", "YouTube for Learning", "No Music"] and not s["service"], "three profiles to start with, nothing on")
     ok("Set up" in refused(mac.lock, "deep-work", 900), "no lock before the background service is there")
-    ok(not s["adult"], "no adult filter seen when there is none")
-    (TMP / "adult.plist").write_bytes(plistlib.dumps({"restrictWeb": True}))
-    ok(mac.status()["adult"], "and seen when a profile sets one")
+    ok(s["profiles"][2]["summary"] == "Music, on YouTube too", "No Music says it means YouTube too")
+    ok(tuple(core.ENDPOINTS) == macguard.DRAND and core.CHAIN == macguard.CHAIN, "the service asks the same drand as the seals")
     ok(refused(mac.save_profile, {"name": " "}) and refused(mac.save_profile, {"name": "Empty"}), "a profile needs a name and something to block")
     ok(refused(mac.save_profile, {"name": "Bad", "extras": [{"id": "a.b\n0.0.0.0 evil.com", "name": "x", "site": True}]}), "nonsense can't get into the hosts file")
     ok("stay available" in refused(mac.save_profile, {"name": "Bad", "extras": [{"id": "com.apple.finder", "name": "Finder", "site": False}]}), "Finder can't be blocked")
@@ -90,7 +95,7 @@ def main():
     ok(mac.save_profile({"name": "Tube", "extras": [{"id": "youtube.com", "name": "youtube.com", "site": True}]})["profiles"][-1]["youtube"] == "blocked", "typing youtube.com means YouTube is blocked")
 
     # ---- the service
-    (home / "state.json").write_text(json.dumps({"watch": str(mac.locks_dir()), "version": 1}))
+    (home / "state.json").write_text(json.dumps({"watch": str(mac.locks_dir()), "version": macguard.VERSION}))
     mac.locks_dir().mkdir(parents=True, exist_ok=True)
     guard = start_guard()
     app = TMP / "Test.app/Contents"
@@ -125,7 +130,7 @@ def main():
         HOSTS.write_text(PLAIN)
         guard = start_guard()
         ok(soon(lambda: blocked("example.com")), "nor does stopping the service: it carries on when it's back")
-        (mac.locks_dir() / "link.json").symlink_to(TMP / "adult.plist")
+        (mac.locks_dir() / "link.json").symlink_to(TMP / "hosts")
         os.mkfifo(mac.locks_dir() / "pipe.json")
         (mac.locks_dir() / "junk.json").write_text('{"until": 1e999, "sites": ["x.org"]}')
         (mac.locks_dir() / "years.json").write_text(json.dumps({"until": time.time() + 400 * 86400, "sites": ["x.org"]}))
@@ -136,8 +141,9 @@ def main():
         mac.lock("youtube-learning", 600)
         ok(soon(lambda: f"{macguard.LOOP4} www.youtube.com\n" in HOSTS.read_text()) and blocked("music.youtube.com"), "YouTube goes through the filter, YouTube Music is closed")
         ok(soon(lambda: "streamingData" in watch("aircAruvnKk"), 20), "a lecture plays")
+        ok(mac.lock("no-music", 600) and soon(lambda: "streamingData" in watch("aircAruvnKk"), 20), "with No Music on as well, the lecture still plays")
         r = watch("dQw4w9WgXcQ")
-        ok("streamingData" not in r and r["playabilityStatus"]["reason"] == "Not a learning video", "a music video doesn't")
+        ok("streamingData" not in r and r["playabilityStatus"]["reason"] == "No music right now", "a music video doesn't")
         pids = subprocess.run(["pgrep", "-f", str(home / "askesis-tube")], capture_output=True, text=True).stdout.split()
         os.kill(int(pids[0]), signal.SIGKILL)
         ok(soon(lambda: "streamingData" in watch("aircAruvnKk"), 20), "the filter comes back if it's killed")
@@ -155,7 +161,7 @@ def main():
         (home / "state.json").write_text(json.dumps(st))
         guard = start_guard()
         ok(soon(lambda: HOSTS.read_text() == PLAIN, 10), "when the time is up, the hosts file is exactly what it was")
-        ok(not json.loads((home / "state.json").read_text())["locks"] and all(p["until"] is None for p in mac.status()["profiles"]), "nothing is locked any more")
+        ok(not json.loads((home / "state.json").read_text())["locks"] and all(p.get("until") is None for p in mac.status()["profiles"]), "nothing is locked any more")
         run = subprocess.Popen([str(app / "MacOS/test")])
         time.sleep(1.5)
         ok(run.poll() is None, "and the app stays open")

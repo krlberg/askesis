@@ -41,7 +41,7 @@ struct PhoneView: View {
     var body: some View {
         Form {
             if let s = model.phone {
-                Section { header }
+                Section { TabHeader(title: "iPhone", text: "Lock apps and websites until a time you choose.", wearing: .earphones) }
                 if !s.ready {
                     setup
                 } else {
@@ -80,21 +80,6 @@ struct PhoneView: View {
         } message: {
             Text("\(model.phonePasswordText ?? "")\n\nOn the iPhone: Settings, General, VPN & Device Management, Askesis lock, Remove Profile.")
         }
-    }
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 18) {
-            MarkView(mark: .phone, size: 118, colour: 0x5AA9D6).frame(width: 120)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("iPhone").font(.hand(42))
-                Text("Lock apps and websites until a time you choose.")
-                    .font(.text(14.5)).foregroundStyle(Ink.soft).lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
     }
 
     private var setup: some View {

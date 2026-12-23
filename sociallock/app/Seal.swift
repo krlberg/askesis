@@ -2,22 +2,30 @@
 
 import SwiftUI
 
-/// The choices for one password. `days(...)` turns the puzzle length into what the engine expects.
+/// The choices for one password.
 struct SealChoice: Equatable {
+    /// "1 day of computing", "7 days of computing".
+    var computing: String { "about \(Int(puzzleDays)) day\(puzzleDays == 1 ? "" : "s") of computing" }
     var seal = true
     var method = "both"   // "drand" (a date), "puzzle", or "both"
     var date = Date().addingTimeInterval(7 * 86400)
-    var puzzleDays: Double = 60
+    private var ownPuzzle: Double?  // nil: as long as the lock
+
+    /// How long the puzzle takes. It follows the date until you pick something else; as a backup it can't be shorter.
+    var puzzleDays: Double {
+        get { method == "both" ? max(ownPuzzle ?? dateDays, dateDays) : ownPuzzle ?? dateDays }
+        set { ownPuzzle = newValue == dateDays ? nil : newValue }
+    }
 
     var usesDate: Bool { method != "puzzle" }
     var usesPuzzle: Bool { method != "drand" }
-    /// Days from now until the date, rounded up: a backup puzzle can't be shorter.
+    /// Days from now until the date, rounded up.
     var dateDays: Double { max(1, ceil(date.timeIntervalSinceNow / 86400)) }
 
     var body: [String: Any] {
         var b: [String: Any] = ["method": method]
         if usesDate { b["until"] = untilString(date) }
-        if usesPuzzle { b["puzzle_days"] = method == "both" ? max(puzzleDays, dateDays) : puzzleDays }
+        if usesPuzzle { b["puzzle_days"] = puzzleDays }
         return b
     }
 
@@ -27,7 +35,7 @@ struct SealChoice: Equatable {
         switch method {
         case "drand": return "Until \(Words.shortDate(date))"
         case "puzzle": return "A \(Int(puzzleDays))-day puzzle"
-        default: return "Until \(Words.shortDate(date)), with a \(Int(max(puzzleDays, dateDays)))-day backup puzzle"
+        default: return "Until \(Words.shortDate(date)), with a \(Int(puzzleDays))-day backup puzzle"
         }
     }
 }
@@ -56,14 +64,11 @@ struct SealOptions: View {
                 }
                 if choice.usesPuzzle {
                     PencilStepper(title: choice.method == "both" ? "Backup Puzzle" : "Puzzle", value: $choice.puzzleDays,
-                                  range: (choice.method == "both" ? min(choice.dateDays, 1825) : 1)...1825) { "\(Int($0)) days" }
+                                  range: (choice.method == "both" ? min(choice.dateDays, 1825) : 1)...1825) { $0 == 1 ? "1 day" : "\(Int($0)) days" }
                 }
             } footer: {
                 Text(explanation)
             }
-            .onChange(of: choice.date) { _, _ in keepPuzzleLongEnough() }
-            .onChange(of: choice.method) { _, _ in keepPuzzleLongEnough() }
-            .onAppear { keepPuzzleLongEnough() }
         }
     }
 
@@ -73,9 +78,5 @@ struct SealOptions: View {
         case "puzzle": return "That much computing, once you start unlocking. Sleep doesn't count."
         default: return "The puzzle is a way in if the date service ever stops."
         }
-    }
-
-    private func keepPuzzleLongEnough() {
-        if choice.method == "both" && choice.puzzleDays < choice.dateDays { choice.puzzleDays = max(60, choice.dateDays * 2) }
     }
 }

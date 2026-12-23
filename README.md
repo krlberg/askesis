@@ -18,7 +18,7 @@ Askesis gives your social media accounts new passwords that you never see, then 
 - **Locks distractions on your Mac.** Make profiles like "Deep Work": no Slack, email or music, and YouTube only for learning. Lock one for an hour or a month, in every browser at once.
 - **Keeps copies** on your Mac and in your iCloud, so a lost Mac isn't a lost account.
 
-<p align="center"><img src="docs/img/screens.webp" width="830" alt="The Askesis window with a list of accounts, and the sheet where you choose how long to seal a password."></p>
+<p align="center"><img src="docs/img/screens.webp" width="830" alt="Two tabs of the Askesis window: a list of accounts, and profiles that lock apps and websites on the Mac."></p>
 
 <h2><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/install-dark.png"><img src="docs/img/install.png" height="44" alt="Install"></picture></h2>
 
@@ -32,7 +32,7 @@ Or [build it yourself](docs/HOW-IT-WORKS.md#build-it-yourself).
 
 <h2><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/know-dark.png"><img src="docs/img/know.png" height="44" alt="Good to know"></picture></h2>
 
-- A site can still reset a password by email or phone. Askesis gives you a checklist to close those doors first.
+- A site can still reset a password by email or phone. Remove your phone number there, and seal the mailbox too.
 - If you lose the Mac **and** the paper key, the passwords are gone.
 - It's young, made by one person, and nobody has audited it. Start with an account you could live without.
 
