@@ -38,6 +38,7 @@ final class AppModel: ObservableObject {
     @Published var sealingSaved: String?
     @Published var tab = "passwords"
     @Published var savingNote: String?
+    @Published var passwordPlaces: [PasswordPlace] = []
     @Published var phone: PhoneStatus?
     @Published var phoneMaking = false
     @Published var phoneInstalling = false
@@ -146,6 +147,7 @@ final class AppModel: ObservableObject {
         openTried = []
         if let s = status {
             autoOpen(s)
+            Task { await checkPasswords() }
             if s.protection.state == "none" && s.main.exists { protecting = ProtectTarget(renewing: false) }
         }
     }
@@ -429,6 +431,7 @@ final class AppModel: ObservableObject {
     func sync() {
         run {
             let s = try await self.callStatus("sync")
+            await self.checkPasswords()
             self.show("Copies checked: \(s.verified ?? 0) up to date.")
         }
     }
@@ -549,6 +552,12 @@ final class AppModel: ObservableObject {
             for k in self.opened.keys where k.hasPrefix("own-\(account)") { self.opened[k] = nil }
             self.show("Locked again with the same password. Saved on this Mac + \(s.verified ?? 0) copies.")
         }
+    }
+
+    /// Opens every saved password in every place, iCloud Drive included, and remembers what it found.
+    func checkPasswords() async {
+        guard status?.protection.state == "unlocked", let r = try? await call("check-passwords", as: PasswordCheck.self) else { return }
+        passwordPlaces = r.places
     }
 
     func saveNote(_ account: String) {

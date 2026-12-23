@@ -1,5 +1,5 @@
-// Draws the Askesis icon into an .iconset folder: a white hourglass on an indigo rounded square (Apple's
-// icon grid). Time, given back to you.
+// Draws the Askesis icon into an .iconset folder: a marble bust of Epictetus, who taught askesis (training), on an
+// indigo rounded square (Apple's icon grid). An original drawing.
 // Usage: make_icon <out.iconset> [preview.png]
 import Cocoa
 
@@ -12,6 +12,33 @@ func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
 func squircle(_ r: CGRect, radius: CGFloat) -> CGPath {
     CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
 }
+
+let portrait = """
+<path d="M170 980 C190 810 300 752 420 730 L604 730 C724 752 834 810 854 980 Z" fill="#C3C6E3"/>
+<path d="M400 734 C330 800 316 880 326 980 L226 980 C220 860 280 778 370 740 Z" fill="#9EA2CC"/>
+<path d="M622 733 C580 820 470 880 326 916 L326 980 L450 980 C600 920 690 840 706 758 Z" fill="#9EA2CC"/>
+<path d="M330 470 C290 440 296 380 322 356 C318 300 360 256 404 252 C430 212 480 204 512 214 C544 204 594 212 620 252 C664 256 706 300 702 356 C728 380 734 440 694 470 C704 520 690 560 670 580 L354 580 C334 560 320 520 330 470 Z" fill="#CDD0E9"/>
+<path d="M512 214 C544 204 594 212 620 252 C664 256 706 300 702 356 C728 380 734 440 694 470 C704 520 690 560 670 580 L512 580 Z" fill="#B4B8DA"/>
+<path d="M372 420 C372 330 440 296 512 296 C584 296 652 330 652 420 L648 600 L376 600 Z" fill="#FFFFFF"/>
+<path d="M512 296 C584 296 652 330 652 420 L648 600 L512 600 Z" fill="#E4E6F4"/>
+<path d="M366 516 C380 556 408 584 440 580 C470 566 494 566 512 580 C530 566 554 566 584 580 C616 584 644 556 658 516 C692 590 688 680 654 740 C650 778 622 800 606 812 C590 848 548 862 512 892 C476 862 434 848 418 812 C402 800 374 778 370 740 C336 680 332 590 366 516 Z" fill="#CDD0E9"/>
+<path d="M512 580 C530 566 554 566 584 580 C616 584 644 556 658 516 C692 590 688 680 654 740 C650 778 622 800 606 812 C590 848 548 862 512 892 Z" fill="#B4B8DA"/>
+<path d="M512 576 C478 552 432 572 396 632 C440 640 488 636 512 612 Z" fill="#FFFFFF"/>
+<path d="M512 576 C546 552 592 572 628 632 C584 640 536 636 512 612 Z" fill="#E4E6F4"/>
+<path d="M476 648 Q512 634 548 648 Q512 662 476 648 Z" fill="#5A5CA8"/>
+%LINES%
+<path d="M398 424 Q442 404 494 440 L490 460 Q442 430 398 444 Z M530 440 Q582 404 626 424 L626 444 Q582 430 534 460 Z" fill="#5A5CA8"/>
+<path d="M412 480 Q446 456 482 482 Q446 500 412 480 Z M542 482 Q578 456 612 480 Q578 500 542 482 Z" fill="#9EA2CC"/>
+<path d="M412 480 Q446 456 482 482" fill="none" stroke="#5A5CA8" stroke-width="9" stroke-linecap="round"/><path d="M542 482 Q578 456 612 480" fill="none" stroke="#5A5CA8" stroke-width="9" stroke-linecap="round"/>
+<path d="M512 440 L512 572 C542 572 562 558 552 538 C538 512 530 474 532 444 Z" fill="#B4B8DA"/>
+"""
+
+/// Beard and forehead lines.
+let lines = """
+<g fill="none" stroke="#8D91C2" stroke-width="12" stroke-linecap="round">
+<path d="M430 672 C424 720 440 764 452 800"/><path d="M594 672 C600 720 584 764 572 800"/><path d="M512 690 L512 838"/><path d="M382 630 C378 680 388 716 402 746"/><path d="M642 630 C646 680 636 716 622 746"/><path d="M472 690 C468 736 476 776 484 806"/><path d="M552 690 C556 736 548 776 540 806"/>
+<path d="M444 350 Q512 334 580 350" stroke="#C2C5E0"/><path d="M458 382 Q512 370 566 382" stroke="#C2C5E0"/></g>
+"""
 
 func draw(_ px: Int) -> Data? {
     let cs = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -26,7 +53,8 @@ func draw(_ px: Int) -> Data? {
     let tileRect = CGRect(x: 100, y: 100, width: 824, height: 824)
     let tile = continuous(tileRect, radius: 185)
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: 10), blur: 22, color: rgb(0x000000, 0.22))
+    ctx.setShadow(offset: CGSize(width: 0, height: -10 * s), blur: 22 * s,  // shadows ignore the scale and flip above
+                  color: rgb(0x000000, 0.22))
     ctx.addPath(tile); ctx.setFillColor(rgb(0x4B49C6)); ctx.fillPath()
     ctx.restoreGState()
     ctx.saveGState()
@@ -37,44 +65,20 @@ func draw(_ px: Int) -> Data? {
     ctx.drawLinearGradient(sheen, start: CGPoint(x: 512, y: 100), end: CGPoint(x: 512, y: 520), options: [])
     ctx.restoreGState()
 
-    // The glyph: one white hourglass. Time, given back.
-    let white = rgb(0xFFFFFF)
+    // The portrait. Small sizes come closer and drop the fine lines.
     let small = px <= 32
-    let w: CGFloat = small ? 400 : 340, top: CGFloat = small ? 250 : 270, bottom: CGFloat = small ? 774 : 754
-    let mid: CGFloat = 512, neck: CGFloat = small ? 34 : 26, bar: CGFloat = small ? 50 : 40
-    ctx.setFillColor(white)
-    // top and bottom bars
-    ctx.addPath(CGPath(roundedRect: CGRect(x: 512 - w / 2 - 30, y: top - bar, width: w + 60, height: bar),
-                       cornerWidth: bar / 2, cornerHeight: bar / 2, transform: nil))
-    ctx.addPath(CGPath(roundedRect: CGRect(x: 512 - w / 2 - 30, y: bottom, width: w + 60, height: bar),
-                       cornerWidth: bar / 2, cornerHeight: bar / 2, transform: nil))
-    ctx.fillPath()
-    // the glass: an outline that pinches at the middle
-    let glass = CGMutablePath()
-    glass.move(to: CGPoint(x: 512 - w / 2, y: top + 8))
-    glass.addLine(to: CGPoint(x: 512 + w / 2, y: top + 8))
-    glass.addCurve(to: CGPoint(x: 512 + neck, y: mid), control1: CGPoint(x: 512 + w / 2, y: top + 150), control2: CGPoint(x: 512 + neck, y: mid - 70))
-    glass.addCurve(to: CGPoint(x: 512 + w / 2, y: bottom - 8), control1: CGPoint(x: 512 + neck, y: mid + 70), control2: CGPoint(x: 512 + w / 2, y: bottom - 150))
-    glass.addLine(to: CGPoint(x: 512 - w / 2, y: bottom - 8))
-    glass.addCurve(to: CGPoint(x: 512 - neck, y: mid), control1: CGPoint(x: 512 - w / 2, y: bottom - 150), control2: CGPoint(x: 512 - neck, y: mid + 70))
-    glass.addCurve(to: CGPoint(x: 512 - w / 2, y: top + 8), control1: CGPoint(x: 512 - neck, y: mid - 70), control2: CGPoint(x: 512 - w / 2, y: top + 150))
-    glass.closeSubpath()
-    ctx.addPath(glass)
-    ctx.setStrokeColor(white); ctx.setLineWidth(small ? 40 : 30); ctx.setLineJoin(.round); ctx.strokePath()
-    if !small {
-        // sand: mostly settled at the bottom, a little still in the top
-        ctx.saveGState()
-        ctx.addPath(glass); ctx.clip()
-        ctx.setFillColor(rgb(0xFFFFFF, 1))
-        let pile = CGMutablePath()
-        pile.move(to: CGPoint(x: 512 - w / 2, y: bottom))
-        pile.addQuadCurve(to: CGPoint(x: 512 + w / 2, y: bottom), control: CGPoint(x: 512, y: bottom - 230))
-        pile.closeSubpath()
-        ctx.addPath(pile); ctx.fillPath()
-        ctx.fill(CGRect(x: 512 - w / 2, y: top + 95, width: w, height: 70))
-        ctx.fill(CGRect(x: 512 - 5, y: mid - 10, width: 10, height: 120))
-        ctx.restoreGState()
-    }
+    let zoom: CGFloat = small ? 1.3 : 1.13
+    ctx.saveGState()
+    ctx.addPath(tile); ctx.clip()
+    ctx.translateBy(x: 512, y: small ? 560 : 540); ctx.scaleBy(x: zoom, y: zoom); ctx.translateBy(x: -512, y: -548)
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\" width=\"1024\" height=\"1024\">"
+        + portrait.replacingOccurrences(of: "%LINES%", with: small ? "" : lines) + "</svg>"
+    guard let bust = NSImage(data: Data(svg.utf8)) else { return nil }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+    bust.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    NSGraphicsContext.restoreGraphicsState()
+    ctx.restoreGState()
 
     guard let img = ctx.makeImage() else { return nil }
     return NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])

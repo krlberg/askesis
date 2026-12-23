@@ -304,10 +304,54 @@ def main():
     wait_open("discord")
     ok(sum(x["kind"] == "recovery" for x in b("open", vault="own-discord")[1]["accounts"][0]["secrets"]) == 2, "takes them along")
 
+    # the other way to seal: a new password that's sealed from the start
+    def tiktok_files():
+        return [f for d in (LOCAL, DOCS / "Askesis/Passwords", CLOUD / "Askesis/Passwords") for f in d.glob("tiktok_recovery*.askesis")]
+    clipboard.copy_secret(words)
+    b("save-note", account="tiktok")
+    r1 = b("own-date", account="tiktok", method="puzzle", puzzle_days=1)
+    r2 = b("seal", vault="own-tiktok", account="tiktok")
+    ok(r1[0] == r2[0] == 200, f"sealing starts {r1[1].get('error', '')} {r2[1].get('error', '')}")
+    e = r2[1]["entry_id"]
+    ok(len(tiktok_files()) == 3, "a new sealed password that isn't confirmed yet: the phrase stays reachable")
+    b("confirm", vault="own-tiktok", entry_id=e, ok=False)
+    ok(len(tiktok_files()) == 3, "the site didn't take it: still reachable")
+    r2 = b("seal", vault="own-tiktok", account="tiktok")
+    ok(r2[0] == 200, f"a second try {r2[1].get('error', '')}")
+    e = r2[1]["entry_id"]
+    b("confirm", vault="own-tiktok", entry_id=e, ok=True)
+    ok(not tiktok_files() and not b("status")[1]["accounts"]["tiktok"]["note"] and b("open", vault="own-tiktok")[0] == 400, "the site took it: both are sealed")
+    for d in (DOCS, CLOUD):
+        ok(len(list((d / "Askesis/Vaults/own-tiktok/entries").glob("*.json"))) == 3, f"with a full copy in {d.name}")
+    wait_open("tiktok")
+    x = [x for x in b("open", vault="own-tiktok")[1]["accounts"][0]["secrets"] if x["kind"] == "recovery"][0]
+    b("copy", what="secret", id=x["id"])
+    ok(clipboard.read_text() == words, "and the phrase comes back word for word")
     clipboard.copy_secret(words)
     b("save-note", account="linkedin")
     plain.unlock(key)
     want["linkedin_recovery"] = [words]
+
+    print("checking every copy")
+    got = b("check-passwords")[1]["places"]
+    ok(len(got) == 3 and all(x["good"] == x["total"] > 3 and x["key"] and x["readable"] == 0 for x in got), "every password opens in all three places")
+    f = sorted((CLOUD / "Askesis/Passwords").glob("*.askesis"))[0]
+    keep = f.read_bytes()
+    f.write_bytes(keep.replace(json.loads(keep)["data"][:8].encode(), b"AAAAAAAA"))
+    cloud = [x for x in b("check-passwords")[1]["places"] if "Mobile Documents" in x["path"]][0]
+    ok(cloud["good"] == cloud["total"] - 1 and "uploaded" in cloud, "a damaged iCloud copy is noticed")
+    f.write_bytes(keep)
+    rep = (TMP / "store/last-check.json").read_text() if (TMP / "store/last-check.json").exists() else (core.STORE / "last-check.json").read_text()
+    ok("linkedin" not in rep and "proton" not in rep, "the report has counts, no names")
+    b("lock")
+    ok(b("check-passwords")[0] == 400, "and it needs the app unlocked")
+    b("unlock", key=key)
+    b("copy", what="note", account="linkedin")
+    clipboard.copy_secret("something you copied yourself")
+    b("clear")
+    ok(clipboard.read_text() == "something you copied yourself", "clearing leaves what you copied since")
+    b("copy", what="note", account="linkedin"); b("clear")
+    ok(clipboard.read_text() == "", "and clears its own")
 
     print("set up again before iCloud caught up")
     b.close(); plain.lock()

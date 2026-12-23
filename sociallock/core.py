@@ -1025,6 +1025,22 @@ class Vault:
                 "puzzle_days": self.puzzle_days, "method": method, "solving": self.solving()}
 
 
+def icloud_uploaded(paths: List[Path]) -> int:
+    """How many of these files macOS says have reached iCloud."""
+    js = """
+ObjC.import('Foundation');
+function run(argv) {
+  return String(argv.filter(p => { const r = Ref();
+    $.NSURL.fileURLWithPath(p).getResourceValueForKeyError(r, 'NSURLUbiquitousItemIsUploadedKey', null);
+    return r[0] && !r[0].isNil() && ObjC.unwrap(r[0]); }).length);
+}"""
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js, *map(str, paths)], capture_output=True, text=True, timeout=30)
+        return int(r.stdout.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
 def icloud_upload_state(path: Path) -> str:
     js = """
 ObjC.import('Foundation');

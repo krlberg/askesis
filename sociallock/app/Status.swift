@@ -206,6 +206,22 @@ func copyPlace(_ path: String) -> String {
     return (path as NSString).lastPathComponent
 }
 
+/// What the engine found when it opened every saved password in one place.
+struct PasswordPlace: Decodable, Identifiable {
+    var path: String; var good: Int; var total: Int; var key: Bool; var readable: Int
+    var files: Int?; var uploaded: Int?
+    var id: String { path }
+    var name: String { path.hasSuffix("/saved") && !path.contains("Mobile Documents") ? "This Mac" : copyPlace(path) }
+    var complete: Bool { good == total && (key || total == 0) && readable == 0 }
+    var words: String {
+        if !key && total > 0 { return "Key File Missing" }
+        if readable > 0 { return "\(readable) Readable" }
+        guard let files, let uploaded else { return "\(good) of \(total)" }
+        return "\(good) of \(total), " + (uploaded >= files ? "Uploaded" : "Uploading")
+    }
+}
+struct PasswordCheck: Decodable { var places: [PasswordPlace] }
+
 struct ClipReply: Decodable { var clip_until: Double }
 struct PasteReply: Decodable { var chars: Int }
 struct RevealReply: Decodable { var value: String }

@@ -29,7 +29,7 @@ String(pb.changeCount);
 _CLEAR = r"""
 ObjC.import('AppKit');
 const pb = PB;
-pb.clearContents;
+if (!'COUNT' || String(pb.changeCount) === 'COUNT') pb.clearContents;
 String(pb.changeCount);
 """
 
@@ -47,12 +47,14 @@ def _run(script: str, data: bytes = b"") -> str:
     return r.stdout.decode().strip()
 
 
-def copy_secret(text: str) -> None:
-    _run(_COPY, text.encode())
+def copy_secret(text: str) -> str:
+    """Returns the clipboard's change count, so clear() can tell whether something else was copied since."""
+    return _run(_COPY, text.encode())
 
 
-def clear() -> None:
-    _run(_CLEAR)
+def clear(count: str = "") -> None:
+    """Empties the clipboard; with a count, only if nothing else was copied since."""
+    _run(_CLEAR.replace("COUNT", count if count.isdigit() else ""))
 
 
 def read_text() -> str:

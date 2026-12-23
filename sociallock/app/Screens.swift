@@ -468,6 +468,14 @@ struct CopiesSheet: View {
                     Button("Protect Saved Passwords…") { dismiss(); DispatchQueue.main.async { model.protecting = ProtectTarget(renewing: false) } }
                 } else {
                     LabeledContent("Encryption", value: "On")
+                    ForEach(model.passwordPlaces) { place in
+                        LabeledContent {
+                            Text(place.words).foregroundStyle(.secondary)
+                        } label: {
+                            Label(place.name, systemImage: place.complete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .symbolRenderingMode(.multicolor)
+                        }
+                    }
                     if p.readableLeft > 0 {
                         Label("\(p.readableLeft) readable password \(p.readableLeft == 1 ? "file is" : "files are") still in the Askesis folders", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
                     }
@@ -486,7 +494,7 @@ struct CopiesSheet: View {
                 Button("Check Again") { model.sync() }.disabled(model.busy)
             }
         }
-        .onAppear { change([:]) }
+        .onAppear { change([:]); Task { await model.checkPasswords() } }
     }
 
     /// One line per place: "iCloud Drive", "Documents", or a backup folder, with whether every vault is up to date there.

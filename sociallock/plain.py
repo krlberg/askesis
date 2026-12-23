@@ -482,6 +482,30 @@ def _add(account: str, password: str, created: int) -> Tuple[str, List[Path]]:
     return rec["id"], [p for (p, _), pw in zip(back, _decrypt([r for _, r in back])) if pw == password]
 
 
+def check() -> List[dict]:
+    """For every place: how many of the saved passwords are there and really open, whether the key file is, how many
+    readable files are left, and (iCloud Drive) how many of the files have finished uploading."""
+    gone = _deleted()
+    found = [(p, n, r) for p, n, r in _scan() if r["id"] not in gone]
+    opens = _decrypt([r for _, _, r in found])
+    total = len({r["id"] for (_, _, r), pw in zip(found, opens) if pw is not None})
+    txt = _txt_files()
+    out = []
+    for p in places():
+        mine = [(n, r["id"]) for (q, n, r), pw in zip(found, opens) if q == p and pw is not None]
+        try:
+            key = _load(p / HEADER).get("vault_id") == _header["vault_id"]
+        except (OSError, ValueError):
+            key = False
+        info = {"path": str(p), "good": len({i for _, i in mine}), "total": total, "key": key,
+                "readable": sum(q == p for q, *_ in txt)}
+        if "Mobile Documents" in str(p):
+            files = [p / n for n, _ in mine] + ([p / HEADER] if key else [])
+            info["files"], info["uploaded"] = len(files), core.icloud_uploaded(files)
+        out.append(info)
+    return out
+
+
 def save(account: str, password: str) -> List[Path]:
     """Saves a new version everywhere; the ones before it stay. Returns the places that verified."""
     account = core.check_name(account)

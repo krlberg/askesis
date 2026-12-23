@@ -38,12 +38,13 @@ class State:
         self.pending: dict = {}  # "vault/entry_id" -> {"pw", "current", "account"}
         self.opened: dict = {}  # "vault/account/entry_id" -> value (after the date)
         self.clip_timer = None
+        self.clip_count = ""
         self.clip_until = 0.0
 
     # --- clipboard with auto-clear
     def copy(self, text: str) -> float:
         with self.lock:
-            clipboard.copy_secret(text)
+            self.clip_count = clipboard.copy_secret(text)
             if self.clip_timer:
                 self.clip_timer.cancel()
             self.clip_timer = threading.Timer(self.wait, self.clear)
@@ -58,7 +59,7 @@ class State:
                 self.clip_timer.cancel()
                 self.clip_timer = None
             if self.clip_until:
-                clipboard.clear()
+                clipboard.clear(self.clip_count)  # never something you copied yourself since
             self.clip_until = 0.0
 
 
@@ -209,7 +210,7 @@ def status(st: State) -> dict:
 
 
 # ----------------------------------------------------------------------------------- API
-NEEDS_UNLOCK = {"copy", "open", "reveal", "seal", "save", "seal-saved", "reseal", "paste", "save-note"}
+NEEDS_UNLOCK = {"copy", "open", "reveal", "seal", "save", "seal-saved", "reseal", "paste", "save-note", "check-passwords"}
 NOTE = "_recovery"  # an account's recovery phrase or backup codes, kept like a password under <account>_recovery
 
 
@@ -400,6 +401,11 @@ def api(st: State, path: str, body: dict):
                 st.pending.pop(f"{list_vault(st, eid.split(':', 1)[1]).name}/{eid}", None)
         st.clear()
         return {"ok": True}
+    if path == "check-passwords":  # opens every copy in every place, and asks macOS what has reached iCloud
+        found = plain.check()
+        # Counts only, no names: so a problem can be looked into without access to iCloud Drive.
+        core.write_atomic(core.STORE / "last-check.json", json.dumps({"checked": time.time(), "places": found}, indent=1).encode())
+        return {"places": found}
     if path == "save-note":  # a recovery phrase or backup codes: encrypted, copy it any time the app is unlocked
         account = core.check_name(body.get("account", ""))
         text = clipboard.read_text().strip()
