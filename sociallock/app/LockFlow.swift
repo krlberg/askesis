@@ -1,4 +1,4 @@
-// Askesis: locking one account, step by step, in a sheet tinted with that account's colour.
+// Askesis: locking one account, step by step, in a sheet.
 // Social accounts get the full walk-through; mailboxes get the short "New Password" one.
 
 import SwiftUI
@@ -195,8 +195,10 @@ final class LockFlow: ObservableObject, Identifiable {
                 // In use, but you stay signed in for the codes until its accounts are locked.
                 try await self.model.callStatus("account", ["vault": self.factsVault, "account": self.account, "stage": "signed-in"])
                 self.go(.signedIn)
+                Epictetus.smile()
             } else {
                 self.go(ok ? (self.quick ? .done : .logout) : .failed)
+                if ok { Epictetus.smile() }
             }
         }
     }
@@ -229,7 +231,7 @@ final class LockFlow: ObservableObject, Identifiable {
 
 // MARK: - The sheet
 
-/// The password sheet: a grouped form like System Settings sheets, with a standard button row.
+/// The password sheet: a form, and a row of buttons.
 struct LockSheet: View {
     @ObservedObject var flow: LockFlow
     @EnvironmentObject var model: AppModel
@@ -256,8 +258,6 @@ struct LockSheet: View {
             } else {
                 SheetHeader(title: title, platform: flow.account.isEmpty || flow.isOther ? nil : flow.platform)
                 Form { content }
-                    .formStyle(.grouped)
-                    .scrollContentBackground(.hidden)
             }
             footer
         }
@@ -305,14 +305,12 @@ struct LockSheet: View {
 
     @ViewBuilder private var accountStep: some View {
         Section {
-            Picker("Account", selection: $flow.account) {
-                ForEach(flow.choices, id: \.self) { key in Text(flow.vaultInfo.platform(key).label).tag(key) }
-                if flow.vault != "backup" { Text("Other").tag("other") }
-            }
+            PencilPicker(title: "Account", selection: $flow.account,
+                         options: flow.choices.map { ($0, flow.vaultInfo.platform($0).label) } + (flow.vault != "backup" ? [("other", "Other")] : []))
             if flow.isOther {
-                TextField("Name", text: $flow.otherName, prompt: Text("e.g. reddit"))
+                PencilField(title: "Name", text: $flow.otherName, prompt: "e.g. reddit")
             }
-            TextField(flow.isMailboxAccount ? "Address" : "Username or Email", text: $flow.login, prompt: Text("Optional"))
+            PencilField(title: flow.isMailboxAccount ? "Address" : "Username or Email", text: $flow.login, prompt: "Optional")
         }
     }
 
@@ -327,7 +325,7 @@ struct LockSheet: View {
     @ViewBuilder private var passwordStep: some View {
         if flow.entryId == nil {
             Section {
-                TextField(flow.isMailboxAccount ? "Address" : "Username or Email", text: $flow.login, prompt: Text("Optional"))
+                PencilField(title: flow.isMailboxAccount ? "Address" : "Username or Email", text: $flow.login, prompt: "Optional")
             }
             if let again = flow.relockWith {
                 Section { LabeledContent("Seal", value: again.summary) } footer: { Text("The current password is kept too.") }
@@ -344,7 +342,7 @@ struct LockSheet: View {
             } header: {
                 Text("Checklist for \(name)")
             } footer: {
-                Text("If your browser offers to save the password, choose Never.")
+                Text("If your browser offers to save it, choose Never.")
             }
         } else {
             Section {
@@ -354,7 +352,7 @@ struct LockSheet: View {
                     }
                 }
                 LabeledContent("New Password") {
-                    Button(flow.copiedNew ? "Copy Again" : "Copy") { flow.copy("new") }.buttonStyle(.borderedProminent)
+                    Button(flow.copiedNew ? "Copy Again" : "Copy") { flow.copy("new") }.buttonStyle(.shaded)
                 }
             } header: {
                 Text("On \(name)'s Change-Password Page")
@@ -378,17 +376,12 @@ struct LockSheet: View {
 
     private var doneView: some View {
         let v = flow.model.vault(flow.vault)
-        return ContentUnavailableView {
-            Label {
-                Text(flow.plainMode ? "\(name)'s Password Is Saved" : flow.finishing ? "\(name) Is Locked and Signed Out" : "\(name) Is Locked")
-            } icon: {
-                Image(systemName: flow.plainMode ? "key.fill" : "lock.fill").symbolEffect(.bounce, value: flow.step == .done)
-            }
-        } description: {
-            Text(flow.plainMode ? "Not sealed. Copy it from Askesis any time."
-                 : v.method == "puzzle" ? "It opens after about \(Int(v.puzzleDays ?? 0)) days of computing, once you start unlocking."
-                 : "Until \(Words.when(v.unlockDate)).")
-        }
+        return Poster(title: flow.plainMode ? "\(name)'s Password Is Saved" : flow.finishing ? "\(name) Is Locked and Signed Out" : "\(name) Is Locked",
+                      text: flow.plainMode ? "Copy it from Askesis any time."
+                          : v.method == "puzzle" ? "It opens after about \(Int(v.puzzleDays ?? 0)) days of computing, once you start unlocking."
+                          : "Until \(Words.when(v.unlockDate)).") {
+            Portrait(size: 170)
+        } actions: {}
     }
 
     // MARK: footer
@@ -399,30 +392,31 @@ struct LockSheet: View {
             Spacer()
             switch flow.step {
             case .done, .signedIn:
-                Button("Done") { flow.cancel() }.keyboardShortcut(.defaultAction)
+                Button("Done") { flow.cancel() }.buttonStyle(.shaded).keyboardShortcut(.defaultAction)
             case .failed:
                 Button("Close") { flow.cancel() }
-                Button("Try Again") { flow.restart() }.keyboardShortcut(.defaultAction)
+                Button("Try Again") { flow.restart() }.buttonStyle(.shaded).keyboardShortcut(.defaultAction)
             case .confirm:
                 Button("No, It Didn't Work") { flow.confirm(false) }.disabled(flow.working)
-                Button("Yes, It's Changed") { flow.confirm(true) }.keyboardShortcut(.defaultAction).disabled(flow.working)
+                Button("Yes, It's Changed") { flow.confirm(true) }.buttonStyle(.shaded).keyboardShortcut(.defaultAction).disabled(flow.working)
             case .password where flow.entryId == nil:
                 Button("Cancel") { flow.cancel() }.keyboardShortcut(.cancelAction)
                 Button(sealing ? "Create and Seal…" : "Create Password") {
                     if sealing { askSeal = true } else { flow.makePassword() }
                 }
+                .buttonStyle(.shaded)
                 .keyboardShortcut(.defaultAction)
                 .disabled(flow.working)
             default:
                 Button("Cancel") { if flow.midChange { askCancel = true } else { flow.cancel() } }
                     .keyboardShortcut(.cancelAction)
                 if let label = nextLabel {
-                    Button(label) { flow.next() }.keyboardShortcut(.defaultAction).disabled(!nextEnabled)
+                    Button(label) { flow.next() }.buttonStyle(.shaded).keyboardShortcut(.defaultAction).disabled(!nextEnabled)
                 }
             }
         }
         .controlSize(.large)
-        .padding(20)
+        .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 24)
     }
 
     private var nextLabel: String? {
@@ -454,9 +448,7 @@ struct SavedRow: View {
         let places = (onMac ? ["This Mac"] : []) + expected.map { plainPlace($0) }
         let ok = saved.count == expected.count
         LabeledContent(title) {
-            Label(Words.list(places), systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
-                .foregroundStyle(.secondary)
+            Label(Words.list(places), mark: ok ? .ok : .warning)
         }
     }
 
@@ -482,15 +474,13 @@ struct CheckRow: View {
         Button {
             if on { flow.ticked.remove(item.id) } else { flow.ticked.insert(item.id) }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(on ? Color.accentColor : Color.secondary)
-                    .imageScale(.large)
+            HStack(alignment: .top, spacing: 10) {
+                TickBox(on: on, seed: item.id.seed)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.text)
-                        .foregroundStyle(on ? .secondary : .primary)
+                        .foregroundStyle(on ? Ink.soft : Ink.dark)
                     if !item.hint.isEmpty {
-                        Text(item.hint).font(.callout).foregroundStyle(.secondary)
+                        Text(item.hint).font(.text(13)).foregroundStyle(Ink.soft)
                     }
                 }
                 .multilineTextAlignment(.leading)

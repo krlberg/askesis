@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-TARGET = "arm64-apple-macos14.0"
+TARGET = "arm64-apple-macos15.0"
 
 
 def _run(cmd) -> None:
@@ -48,7 +48,8 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         tmp = Path(t)
         compile_app(src, tmp / "SocialLock")
         _run(["swiftc", "-O", "-swift-version", "5", src / "make_icon.swift", "-o", tmp / "make_icon"])
-        _run([tmp / "make_icon", tmp / "AppIcon.iconset"])
+        (tmp / "Faces").mkdir()
+        _run([tmp / "make_icon", tmp / "AppIcon.iconset", tmp / "Faces"])
         _run(["iconutil", "-c", "icns", tmp / "AppIcon.iconset", "-o", tmp / "AppIcon.icns"])
 
         new = app.with_name("." + app.name + ".new")
@@ -57,6 +58,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         (new / "Contents/Resources").mkdir(parents=True)
         shutil.copy2(tmp / "SocialLock", new / "Contents/MacOS/SocialLock")
         shutil.copy2(tmp / "AppIcon.icns", new / "Contents/Resources/AppIcon.icns")
+        shutil.copytree(tmp / "Faces", new / "Contents/Resources/Faces")
         logos = sorted((src / "Logos").glob("*.png"))  # each service's own icon, for the account tiles
         if logos:
             (new / "Contents/Resources/Logos").mkdir()
@@ -65,11 +67,14 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         plist = {
             "CFBundleName": name, "CFBundleDisplayName": name,
             "CFBundleIdentifier": bundle_id, "CFBundleExecutable": "SocialLock",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "3.0", "CFBundleVersion": "3",
-            "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "4",
+            "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHumanReadableCopyright": "Askesis: training attention by holding back.",
         }
+        for f in ("LICENSE", "THIRD-PARTY-LICENSES"):
+            if (src.parent.parent / f).exists():
+                shutil.copy2(src.parent.parent / f, new / "Contents/Resources" / f)
         engine = new / "Contents/Resources/engine"
         for f in ENGINE_FILES:
             (engine / "sociallock").mkdir(parents=True, exist_ok=True)

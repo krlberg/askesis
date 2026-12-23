@@ -72,11 +72,26 @@ final class AppModel: ObservableObject {
 
     // MARK: start / stop
 
+    private static func hasTools() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        p.arguments = ["-p"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
     func start() {
         guard !started else { return }
         started = true
         guard FileManager.default.isExecutableFile(atPath: launcherPath) else {
             fatal = "Askesis's files are missing. Reinstall with: social-lock install"
+            return
+        }
+        guard Self.hasTools() else {  // the engine is Python, which comes with them
+            fatal = "It needs Apple's Command Line Tools. In Terminal, run: xcode-select --install\nThen open Askesis again."
             return
         }
         do { try bridge.start() } catch {
@@ -145,6 +160,7 @@ final class AppModel: ObservableObject {
         authFailed = false
         recovering = false
         openTried = []
+        Epictetus.smile()
         if let s = status {
             autoOpen(s)
             Task { await checkPasswords() }
@@ -269,8 +285,9 @@ final class AppModel: ObservableObject {
     private func tick() {
         let n = Date()
         if let c = clipUntil, c <= n { clipUntil = nil }
-        // Redraw every second only when something on screen ticks in seconds; otherwise once a minute.
-        let fast = clipUntil != nil || [main, backup].contains { $0.exists && abs($0.unlockTs - n.timeIntervalSince1970) < 3600 }
+        // Redraw every second only when something on screen ticks in seconds; otherwise once a minute. (The clipboard
+        // countdown ticks by itself.)
+        let fast = [main, backup].contains { $0.exists && abs($0.unlockTs - n.timeIntervalSince1970) < 3600 }
         if fast || Calendar.current.component(.second, from: n) == 0 || n.timeIntervalSince(now) > 60 { now = n }
     }
 
@@ -346,6 +363,7 @@ final class AppModel: ObservableObject {
             guard index < list.count else { throw BridgeError(message: "Nothing sealed for it there.") }
             let r = try await self.call("copy", ["what": "secret", "id": list[index].id], as: ClipReply.self)
             self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
+            Epictetus.smile()
             self.show(index == 0 ? "Copied. The clipboard clears itself." : "Older password copied. The clipboard clears itself.")
         }
     }
@@ -417,6 +435,7 @@ final class AppModel: ObservableObject {
         run {
             let r = try await self.call("copy", ["what": "secret", "id": id], as: ClipReply.self)
             self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
+            Epictetus.smile()
             self.show("Copied. The clipboard clears itself.")
         }
     }
@@ -549,6 +568,7 @@ final class AppModel: ObservableObject {
             body["account"] = account
             let s = try await self.callStatus("reseal", body)
             self.resealing = nil
+            Epictetus.smile()
             for k in self.opened.keys where k.hasPrefix("own-\(account)") { self.opened[k] = nil }
             self.show("Locked again with the same password. Saved on this Mac + \(s.verified ?? 0) copies.")
         }
@@ -565,6 +585,7 @@ final class AppModel: ObservableObject {
             try self.needProtection()
             try await self.callStatus("save-note", ["account": account])
             self.savingNote = nil
+            Epictetus.smile()
         }
     }
 
@@ -574,6 +595,7 @@ final class AppModel: ObservableObject {
         run {
             let r = try await self.call("copy", body, as: ClipReply.self)
             self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
+            Epictetus.smile()
         }
     }
 
@@ -582,6 +604,7 @@ final class AppModel: ObservableObject {
             let r = try await self.call("copy", ["vault": self.vaultName(for: account) == "backup" ? "backup" : "social", "what": "saved",
                                                  "account": account, "index": index], as: ClipReply.self)
             self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
+            Epictetus.smile()
             self.show("Copied. The clipboard clears itself.")
         }
     }
@@ -593,6 +616,7 @@ final class AppModel: ObservableObject {
             body["account"] = account
             let s = try await self.callStatus("seal-saved", body)
             self.sealingSaved = nil
+            Epictetus.smile()
             self.show("Sealed, with \(s.verified ?? 0) copies. The unsealed copies are deleted.")
         }
     }
@@ -687,7 +711,7 @@ extension VaultInfo {
 
     func usersOf(_ mailbox: String) -> [String] { socialKeys.filter { mailboxOf($0) == mailbox } }
 
-    /// "kai@proton.me", or "your Proton Mail address" before the address is known.
+    /// "you@proton.me", or "your Proton Mail address" before the address is known.
     func mailboxText(_ key: String) -> String {
         let login = accounts[key]?.login ?? ""
         return login.isEmpty ? "your \(platform(key).label) address" : login

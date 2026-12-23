@@ -19,9 +19,10 @@ struct AskesisApp: App {
                 .environmentObject(delegate.model)
                 .onAppear { delegate.model.start() }
         }
-        .defaultSize(width: 600, height: 720)
+        .defaultSize(width: 640, height: 760)
         .windowResizability(.contentMinSize)
-        .windowToolbarStyle(.unified)
+        .windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {
                 // Menu commands don't follow the app's state, so this is always enabled; with nothing to
@@ -44,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // Follows the system's Light or Dark appearance, like every Apple app.
+        NSApp.appearance = NSAppearance(named: .aqua)  // pencil on white paper, in Dark Mode too
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

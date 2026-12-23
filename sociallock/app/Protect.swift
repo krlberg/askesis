@@ -16,16 +16,16 @@ struct ProtectSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: title)
-            Form { content }.formStyle(.grouped).scrollContentBackground(.hidden)
+            Form { content }
             HStack {
                 if step == 2 { Button("Show the Key Again") { typed = ""; wrong = nil; step = 1 } }
                 Spacer()
                 if step < 3 { Button(step == 0 && !renewing ? "Not Now" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy) }
                 Button(["Continue", "I've Written It Down", renewing ? "Use This Key" : "Encrypt My Passwords", "Done"][step]) { next() }
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.shaded).keyboardShortcut(.defaultAction)
                     .disabled(model.busy || (step == 2 && VaultCrypto.normalize(typed).count != 32))
             }
-            .controlSize(.large).padding(20)
+            .controlSize(.large).padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 24)
         }
         .modifier(SheetSize())
         .interactiveDismissDisabled(model.busy || (step > 0 && step < 3))
@@ -41,13 +41,13 @@ struct ProtectSheet: View {
         switch step {
         case 0:
             if renewing {
-                Section { Text("Askesis makes a new recovery key, and the old one stops working. Connect your backup drives first: one that isn't connected keeps the old key until Askesis sees it again.") }
+                Section { Text("The old key stops working. Connect your backup drives first, so they get the new one too.") }
             } else {
                 Section {
-                    Label("Your saved passwords are encrypted on this Mac, in Documents and in iCloud Drive.", systemImage: "lock.doc")
-                    Label("Passwords you seal get the same protection, and still open only on their date.", systemImage: "calendar.badge.lock")
-                    Label("They open with Touch ID or your Mac's password.", systemImage: "touchid")
-                    Label("If you lose this Mac, a recovery key on paper opens them on another one.", systemImage: "key")
+                    Label("Saved passwords are encrypted everywhere they're kept.", mark: .paper)
+                    Label("Sealed ones still open only on their date.", mark: .calendar)
+                    Label("Touch ID or your Mac's password opens them.", mark: .touch)
+                    Label("If you lose this Mac, a key on paper opens them.", mark: .key)
                 } footer: {
                     Text("Have a pen and paper ready.")
                 }
@@ -66,18 +66,17 @@ struct ProtectSheet: View {
             } header: {
                 Text("Write This on Paper")
             } footer: {
-                Text("It's shown only now. Without it, a lost or broken Mac means the passwords are gone. Don't photograph it or save it on a device: anyone who has it and your files can read them. There are no letters I, L, O or U in it.")
+                Text("Shown only now. Without it, losing this Mac means losing the passwords. Don't photograph it or save it on a device. It has no letters I, L, O or U.")
             }
         case 2:
             Section {
-                TextField("Recovery Key", text: $typed, prompt: Text("XXXX-XXXX-…"), axis: .vertical)
-                    .font(.body.monospaced()).focused($focused).autocorrectionDisabled()
+                PencilField(title: "Recovery Key", text: $typed, prompt: "XXXX-XXXX-…", mono: true).focused($focused)
                     .onAppear { focused = true }
             } header: {
                 Text("Type It From Your Paper")
             } footer: {
-                if let wrong { Label(wrong, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
-                else { Text("Nothing changes until this matches. Dashes and capitals don't matter.") }
+                if let wrong { Label(wrong, mark: .warning) }
+                else { Text("Dashes and capitals don't matter.") }
             }
         default:
             Section {
@@ -86,14 +85,14 @@ struct ProtectSheet: View {
                 } else {
                     let p = model.status?.protection
                     if (p?.readableLeft ?? 0) == 0 && (p?.unchecked.isEmpty ?? true) {
-                        Label("No readable password files are left.", systemImage: "checkmark.circle.fill").symbolRenderingMode(.multicolor)
+                        Label("No readable password files are left.", mark: .ok)
                     } else {
-                        Label("Some readable files couldn't be checked or removed. See Backups.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                        Label("Some readable files couldn't be checked or removed. See Backups.", mark: .warning)
                     }
-                    Label("Keep the paper somewhere safe, away from this Mac.", systemImage: "key")
+                    Label("Keep the paper somewhere safe, away from this Mac.", mark: .key)
                 }
             } footer: {
-                if !renewing { Text("iCloud keeps deleted files for about 30 days. To remove the old readable ones now, open iCloud.com, Drive, Recently Deleted. For passwords that were stored readable before, making a new one is safest.") }
+                if !renewing { Text("iCloud keeps deleted files for about 30 days. To remove the old readable ones now: iCloud.com, Drive, Recently Deleted. For passwords that were readable before, a new one is safest.") }
             }
         }
     }
@@ -140,10 +139,10 @@ struct RecoverySheet: View {
                   primaryDisabled: model.busy || VaultCrypto.normalize(typed).count != 32,
                   action: { merging ? model.mergeWithRecovery(typed) : model.unlockWithRecovery(typed) }) {
             Section {
-                SecureField("Recovery Key", text: $typed, prompt: Text("From your paper"))
+                PencilField(title: "Recovery Key", text: $typed, prompt: "From your paper", secure: true)
             } footer: {
-                Text(merging ? "The recovery key that belongs to the other passwords. They join these ones; nothing is replaced."
-                    : "32 letters and numbers. After this, Touch ID opens Askesis on this Mac.")
+                Text(merging ? "The recovery key of the other passwords. Nothing is replaced."
+                    : "32 letters and numbers. After this, Touch ID opens Askesis.")
             }
         }
     }

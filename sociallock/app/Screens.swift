@@ -10,20 +10,24 @@ struct RootView: View {
     var body: some View {
         Group {
             if let f = model.fatal {
-                ContentUnavailableView("Askesis can't start", systemImage: "exclamationmark.triangle", description: Text(f))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Poster(title: "Askesis can't start", text: f) { MarkView(mark: .warning, size: 64) } actions: {}
             } else if !model.unlocked {
                 LockScreen()
             } else if model.status == nil {
-                ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
+                PencilWait().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !model.main.exists {
                 SetupView()
-            } else if model.tab == "iphone" {
-                PhoneView().toolbar { TabPicker() }
             } else {
-                HomeView().toolbar { TabPicker() }
+                VStack(spacing: 0) {
+                    TopBar()
+                    if model.tab == "iphone" { PhoneView() } else { HomeView() }
+                    ClipboardStatus()
+                }
+                .ignoresSafeArea(.container, edges: .top)
             }
         }
+        .navigationTitle("Askesis")
+        .onPaper()
         .frame(minWidth: 520, minHeight: 480)
         .alert(model.errorTitle, isPresented: Binding(get: { model.showingError && !model.anySheetOpen },
                                                       set: { model.showingError = $0 })) {
@@ -51,43 +55,68 @@ struct RootView: View {
             Button("Archive and Start Over", role: .destructive) { model.startOver() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Every account comes off the list. Nothing is deleted: the sealed passwords move to an archive (and their copies are renamed \"older\"), and they still open on their dates. Saved, not sealed passwords stay where they are.")
+            Text("The list starts empty. Nothing is deleted: sealed passwords move to an archive and still open on their dates.")
         }
 
     }
 }
 
-/// The window's parts, in the middle of the toolbar.
-struct TabPicker: ToolbarContent {
+/// The top of the page: the two parts of the app, the one you're on underlined, and + to add something.
+struct TopBar: View {
     @EnvironmentObject var model: AppModel
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Picker("Section", selection: $model.tab) {
-                Text("Passwords").tag("passwords")
-                Text("iPhone").tag("iphone")
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+    var body: some View {
+        HStack(spacing: 26) {
+            Spacer()
+            tab("Passwords", "passwords")
+            tab("iPhone", "iphone")
+            Spacer()
         }
+        .frame(height: 54)
+        .overlay(alignment: .trailing) {
+            if model.tab != "iphone" {
+                Menu {
+                    Button("Add Mailbox…") { model.addingMailbox = true }
+                    Button("Add Account…") { model.addingAccount = true }
+                } label: { MarkView(mark: .plus, size: 18) }
+                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.bare).fixedSize()
+                .help("Add a mailbox or an account").accessibilityLabel("Add")
+                .padding(.trailing, 26)
+            }
+        }
+    }
+
+    private func tab(_ title: String, _ key: String) -> some View {
+        let on = model.tab == key || (key == "passwords" && model.tab != "iphone")
+        return Button { model.tab = key } label: {
+            Text(title).font(.hand(19)).foregroundStyle(on ? Ink.dark : Ink.soft)
+                .highlighted(on, seed: key.seed)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 }
 
 struct RelockTarget: Identifiable { let vault: String; var id: String { vault } }
 
-/// While a password is on the clipboard: a quiet countdown in the toolbar, and a button to clear it now.
+/// While a password is on the clipboard: a note at the bottom of the page, and a button to clear it now.
 struct ClipboardStatus: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         if let until = model.clipUntil, until > Date() {
-            HStack(spacing: 6) {
-                Image(systemName: "doc.on.clipboard")
-                Text(timerInterval: Date.now...until, countsDown: true).monospacedDigit()
-                Button("Clear") { model.clearClipboard() }.controlSize(.small)
+            VStack(spacing: 8) {
+                Rule(width: 1.4, seed: 40).fill(Ink.lead).frame(height: 4)
+                HStack(spacing: 9) {
+                    MarkView(mark: .clipboard, size: 18)
+                    Text("Copied. The clipboard clears in")
+                    Text(timerInterval: Date.now...until, countsDown: true).monospacedDigit().highlighted(seed: 31)
+                    Spacer()
+                    Button("Clear Now") { model.clearClipboard() }.controlSize(.small)
+                }
             }
-            .foregroundStyle(.secondary)
-            .help("The password is cleared from the clipboard when the timer ends")
+            .padding(.horizontal, 30).padding(.bottom, 14)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Clipboard clears soon")
         }
     }
 }
@@ -117,41 +146,28 @@ struct HomeView: View {
             }
             Section { SavedLine() }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Askesis")
-        .toolbar {
-            ToolbarItem(placement: .status) { ClipboardStatus() }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("Add Mailbox…") { model.addingMailbox = true }
-                    Button("Add Account…") { model.addingAccount = true }
-                } label: {
-                    Label("Add", systemImage: "plus")
-                }
-                .help("Add a mailbox or an account")
-            }
-        }
     }
 }
 
-/// The pane header, like Screen Time or Focus: the icon, the name, and what it means.
+/// The top of the page: the man who taught it, the name, and what it means.
 struct Definition: View {
     var body: some View {
-        VStack(spacing: 8) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
-            Text("Askesis").font(.title2.bold())
-            Text("From the Greek ἄσκησις, “exercise, training”. Self-discipline, built by holding back from what is quick and easy.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .help("askesis /ˈæs.kə.sɪs/, noun")
+        HStack(alignment: .center, spacing: 18) {
+            Portrait(size: 188)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Askesis").font(.hand(42))
+                Text("From the Greek ἄσκησις, “training”: holding back from what is quick and easy.")
+                    .font(.text(14.5)).foregroundStyle(Ink.soft).lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("askesis /ˈæs.kə.sɪs/, noun")
+            }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// One account: a Settings-style icon, its name, one action (or a quiet "Until Mon, Dec 21"), and a ⋯ menu.
+/// One account: a small drawing, its name, one action (or a quiet "Until Mon, Dec 21"), and a ⋯ menu.
 struct AccountRow: View {
     @EnvironmentObject var model: AppModel
     let key: String
@@ -160,12 +176,12 @@ struct AccountRow: View {
         let list = model.vaultName(for: key) == "backup" ? model.backup : model.main
         let info = list.accounts[key]
         let p = list.platform(key)
-        HStack(spacing: 10) {
-            PlatformTile(platform: p, size: 22)
+        HStack(spacing: 13) {
+            PlatformTile(platform: p, size: 27)
             VStack(alignment: .leading, spacing: 1) {
-                Text(p.label).lineLimit(1)
+                Text(p.label).font(.text(16.5)).lineLimit(1)
                 if let sub = subtitle(info) {
-                    Text(sub).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text(sub).font(.text(13)).foregroundStyle(Ink.soft).lineLimit(1).truncationMode(.middle)
                 }
             }
             Spacer(minLength: 8)
@@ -179,7 +195,7 @@ struct AccountRow: View {
         let login = info?.login ?? ""
         let base = login.isEmpty ? nil : login
         switch info?.state ?? .todo {
-        case .saved: return [base, model.status?.protection.state == "none" ? "Saved, not protected yet" : (info?.note == true ? "Encrypted, with recovery" : "Encrypted, not sealed")].compactMap { $0 }.joined(separator: " · ")
+        case .saved: return [base, model.status?.protection.state == "none" ? "Saved, not protected yet" : (info?.note == true ? "Recovery saved" : "Not sealed")].compactMap { $0 }.joined(separator: " · ")
         case .signedIn: return "Still signed in for the codes"
         case .check: return "Not confirmed yet"
         case .locked:
@@ -222,7 +238,7 @@ struct RowAction: View {
                                 .confirmationDialog("Start unlocking?", isPresented: $askUnlock) {
                                     Button("Start Unlocking") { model.solve(own) }
                                 } message: {
-                                    Text("Your Mac starts working on the puzzle in the background. It takes about \(Int(info?.puzzleDays ?? 0)) days of computing; time asleep or switched off doesn't count. You can pause any time.")
+                                    Text("Your Mac works on it in the background for about \(Int(info?.puzzleDays ?? 0)) days of computing. Sleep doesn't count. You can pause any time.")
                                 }
                         }
                     } else if !big {
@@ -263,15 +279,14 @@ struct RowMenu: View {
         let older = model.secrets(vaultName, key).filter { $0.kind == "password" }.dropFirst()
         Menu { RowMenu.items(model: model, key: key, vname: vname, list: list, info: info, state: state, mailbox: mailbox, p: p, own: own, open: open,
                      vaultName: vaultName, older: Array(older)) } label: {
-            Image(systemName: "ellipsis")
+            MarkView(mark: .dots, size: 18)
         }
         .menuStyle(.button)
-        .buttonStyle(.borderless)
+        .buttonStyle(.bare)
         .menuIndicator(.hidden)
-        .imageScale(.large)
-        .foregroundStyle(.secondary)
-        .frame(width: 22)
+        .fixedSize()
         .help("More for \(p.label)")
+        .accessibilityLabel("More for \(p.label)")
     }
 
     @ViewBuilder static func items(model: AppModel, key: String, vname: String, list: VaultInfo, info: AccountInfo?, state: AccountInfo.State, mailbox: Bool,
@@ -356,22 +371,20 @@ struct PuzzleProgress: View {
     let fraction: Double
     var big = false
     var body: some View {
-        ProgressView(value: min(1, fraction))
-            .progressViewStyle(.circular)
-            .controlSize(.small)
+        PencilBar(fraction: fraction)
             .help("Unlocking: \(Int(fraction * 100))% of the puzzle solved")
     }
 }
 
-/// A quiet "🔒 Mon, Dec 21" for a locked account.
+/// A quiet "Mon, Dec 21" with a padlock, for a locked account.
 struct LockedUntil: View {
     let date: Date
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "lock.fill").imageScale(.small)
-            Text(Words.shortDate(date))
+        HStack(spacing: 11) {
+            MarkView(mark: .lock, size: 15)
+            Text(Words.shortDate(date)).highlighted(seed: UInt64(abs(date.timeIntervalSince1970)) % 900)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Ink.soft)
         .help("Locked until \(Words.when(date, year: true))")
         .accessibilityLabel("Locked until \(Words.when(date, year: true))")
     }
@@ -388,14 +401,14 @@ struct SavedLine: View {
         LabeledContent {
             Button("Details…") { model.showingCopies = true }.controlSize(.small)
         } label: {
-            HStack(spacing: 10) {
-                PlatformTile(platform: Platform.of("icloud"), size: 22)
+            HStack(spacing: 13) {
+                MarkView(mark: .cloud, size: 27, colour: 0x5AA9D6)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Backups")
-                    Label(good ? Words.list(places) : "A copy needs attention",
-                          systemImage: good ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("Backups").font(.text(16.5)).foregroundStyle(Ink.dark)
+                    HStack(spacing: 6) {
+                        MarkView(mark: good ? .ok : .warning, size: 14)
+                        Text(good ? Words.list(places) : "A copy needs attention").font(.text(13)).foregroundStyle(Ink.soft)
+                    }
                 }
             }
         }
@@ -435,32 +448,31 @@ struct CopiesSheet: View {
             Section {
                 ForEach(rows, id: \.0) { label, ok, detail in
                     LabeledContent {
-                        Text(detail).foregroundStyle(.secondary)
+                        Text(detail).foregroundStyle(Ink.soft)
                     } label: {
-                        Label(label, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
+                        Label(label, mark: ok ? .ok : .warning)
                     }
                 }
             } footer: {
-                Text("Every vault is copied, sealed the same way. If this Mac is lost, the copy in iCloud Drive still opens on its date.")
+                Text("If this Mac is lost, the iCloud copy still opens on its date.")
             }
             Section {
                 ForEach(folders, id: \.self) { f in
                     LabeledContent {
                         HStack {
-                            Text(connected.contains(f) ? "Up to Date" : "Not Connected").foregroundStyle(.secondary)
-                            Button { change(["remove": f]) } label: { Image(systemName: "minus.circle") }
-                                .buttonStyle(.borderless).help("Stop copying here. Nothing there is deleted.")
+                            Text(connected.contains(f) ? "Up to Date" : "Not Connected").foregroundStyle(Ink.soft)
+                            Button { change(["remove": f]) } label: { MarkView(mark: .minus, size: 14) }
+                                .buttonStyle(.bare).accessibilityLabel("Stop copying here").help("Stop copying here. Nothing there is deleted.")
                         }
                     } label: {
-                        Label((f as NSString).abbreviatingWithTildeInPath, systemImage: "externaldrive")
+                        Label((f as NSString).abbreviatingWithTildeInPath, mark: .drive)
                     }
                 }
                 Button("Add Folder…") { pickFolder() }
             } header: {
                 Text("Extra Backup Folders")
             } footer: {
-                Text("A USB drive, an external drive, Dropbox or Google Drive. Everything is copied there too.")
+                Text("A USB drive, Dropbox or Google Drive.")
             }
             Section {
                 let p = model.status?.protection ?? Protection()
@@ -470,17 +482,16 @@ struct CopiesSheet: View {
                     LabeledContent("Encryption", value: "On")
                     ForEach(model.passwordPlaces) { place in
                         LabeledContent {
-                            Text(place.words).foregroundStyle(.secondary)
+                            Text(place.words).foregroundStyle(Ink.soft)
                         } label: {
-                            Label(place.name, systemImage: place.complete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .symbolRenderingMode(.multicolor)
+                            Label(place.name, mark: place.complete ? .ok : .warning)
                         }
                     }
                     if p.readableLeft > 0 {
-                        Label("\(p.readableLeft) readable password \(p.readableLeft == 1 ? "file is" : "files are") still in the Askesis folders", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                        Label("\(p.readableLeft) readable password \(p.readableLeft == 1 ? "file is" : "files are") still in the Askesis folders", mark: .warning)
                     }
                     ForEach(p.unchecked, id: \.self) { u in
-                        Label("Askesis isn't allowed to look in \(copyPlace(u))", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                        Label("Askesis isn't allowed to look in \(copyPlace(u))", mark: .warning)
                     }
                     if p.otherVaults > 0 {
                         Button("Add Passwords From Another Setup…") { dismiss(); DispatchQueue.main.async { model.merging = true } }
@@ -525,14 +536,9 @@ struct DurationPicker: View {
     private var lowest: Date { max(minimum ?? .distantPast, Date().addingTimeInterval(120)) }
 
     var body: some View {
-        Picker("Seal For", selection: $preset) {
-            ForEach(presets, id: \.0) { Text($0.1).tag($0.0) }
-            Divider()
-            Text("Custom").tag(0)
-        }
+        PencilPicker(title: "Seal For", selection: $preset, options: presets + [(0, "Custom")])
         .onChange(of: preset) { _, d in if d > 0 { set(days: d) } }
-        DatePicker("Opens", selection: Binding(get: { date }, set: { date = max($0, lowest); syncPreset() }),
-                   in: lowest..., displayedComponents: [.date, .hourAndMinute])
+        PencilDate(title: "Date", date: Binding(get: { date }, set: { date = max($0, lowest); syncPreset() }), lowest: lowest)
             .onAppear {
                 if start > 0 { preset = start; set(days: start) } else { if date < lowest { date = lowest }; syncPreset() }
             }
@@ -556,15 +562,12 @@ struct SetupView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        ContentUnavailableView {
-            Label { Text("Welcome to Askesis") } icon: {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
-            }
-        } description: {
-            Text("Give each account a new password you never see. Seal it until a date, or keep it hidden and copy it when you need it. Nothing changes on your accounts until you make a password for one.")
+        Poster(title: "Welcome to Askesis",
+               text: "Give each account a password you never see, and seal it until a date.") {
+            Portrait(size: 240)
         } actions: {
             Button("Get Started") { model.createVault("social", until: Date().addingTimeInterval(86400)) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(.shaded).controlSize(.large)
                 .disabled(model.busy)
                 .keyboardShortcut(.defaultAction)
         }
@@ -589,15 +592,13 @@ struct SheetForm<Content: View>: View {
         VStack(spacing: 0) {
             SheetHeader(title: title, platform: platform)
             Form { content }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-            HStack {
+            HStack(spacing: 12) {
                 Spacer()
                 if showsCancel { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
-                Button(primary, action: action).keyboardShortcut(.defaultAction).disabled(primaryDisabled)
+                Button(primary, action: action).buttonStyle(.shaded).keyboardShortcut(.defaultAction).disabled(primaryDisabled)
             }
             .controlSize(.large)
-            .padding(20)
+            .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 24)
         }
         .modifier(SheetSize())
         .alert(model.errorTitle, isPresented: $model.showingError) { Button("OK") {} } message: { Text(model.errorText) }
@@ -609,23 +610,20 @@ struct SheetHeader: View {
     let title: String
     var platform: Platform? = nil
     var body: some View {
-        VStack(spacing: 6) {
-            if let platform { PlatformTile(platform: platform, size: 40) }
-            Text(title).font(.headline).multilineTextAlignment(.center)
+        VStack(spacing: 13) {
+            if let platform { PlatformTile(platform: platform, size: 46) }
+            Text(title).font(.hand(25)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 20)
+        .padding(.horizontal, 30).padding(.top, 26).padding(.bottom, 4)
     }
 }
 
-/// Every sheet is the same width; on macOS 15 and later its height fits the form.
+/// Every sheet is a piece of the same paper, all the same width; the height fits what's on it.
 struct SheetSize: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
-            content.frame(width: 500).presentationSizing(.form.fitted(horizontal: false, vertical: true))
-        } else {
-            content.frame(width: 500).frame(minHeight: 300, idealHeight: 480)
-        }
+        content.frame(width: 520).onPaper().presentationSizing(.form.fitted(horizontal: false, vertical: true))
     }
 }
 
@@ -640,7 +638,7 @@ struct RelockSheet: View {
             Section {
                 DurationPicker(date: $date)
             } footer: {
-                Text("This makes a new vault with a new date. Then you lock each account again with a new password. The old vault is kept.")
+                Text("A new vault with a new date. You then lock each account again. The old vault is kept.")
             }
         }
     }
@@ -659,9 +657,9 @@ struct SaveNoteSheet: View {
             Section {
                 Text(mailbox ? "1. Open the original and copy only the words." : "1. Copy the codes.")
                 Text("2. Come back and choose Save from Clipboard.")
-                Text("3. To check it, choose Copy in the ⋯ menu, paste it somewhere and compare. Then delete the original.")
+                Text("3. Check it: ⋯, Copy, paste it somewhere and compare. Then delete the original.")
             } footer: {
-                Text("It's encrypted like your passwords. When \(p.label) is sealed, this is sealed with it, because it can reset the password.")
+                Text("Encrypted like your passwords, and sealed together with \(p.label).")
             }
         }
     }
@@ -680,9 +678,9 @@ struct SealTextSheet: View {
                                           label: label.trimmingCharacters(in: .whitespaces).isEmpty ? "recovery-code" : label)
                   }) {
             Section {
-                TextField("What Is It?", text: $label, prompt: Text("Recovery code"))
+                PencilField(title: "What Is It?", text: $label, prompt: "Recovery code")
             } footer: {
-                Text("Copy the text first, such as a recovery code or 2FA backup codes. Askesis seals what's on the clipboard, then clears it. Afterwards, delete any other copy.")
+                Text("Copy the text first. Askesis seals what's on the clipboard, then clears it. Delete any other copy.")
             }
         }
     }
@@ -699,12 +697,9 @@ struct AddMailboxSheet: View {
         SheetForm(title: "Add a Mailbox", primary: "Add Mailbox", primaryDisabled: model.busy || !address.contains("@"),
                   action: { model.addMailbox(provider: provider, address: address.trimmingCharacters(in: .whitespaces), users: Array(users)) }) {
             Section {
-                Picker("Provider", selection: $provider) {
-                    ForEach(Platform.mailProviders, id: \.self) { key in
-                        Text(key == "mail" ? "Other" : Platform.of(key).label).tag(key)
-                    }
-                }
-                TextField("Address", text: $address, prompt: Text("name@example.com"))
+                PencilPicker(title: "Provider", selection: $provider,
+                             options: Platform.mailProviders.map { ($0, $0 == "mail" ? "Other" : Platform.of($0).label) })
+                PencilField(title: "Address", text: $address, prompt: "name@example.com")
             }
             Section {
                 ForEach(v.socialKeys, id: \.self) { key in
@@ -732,17 +727,17 @@ struct AddAccountSheet: View {
                   }) {
             Section {
                 HStack {
-                    TextField("Name", text: $name, prompt: Text("Snapchat"))
+                    PencilField(title: "Name", text: $name, prompt: "Snapchat")
                     Menu("Suggestions") {
                         ForEach(Platform.suggestions.filter { !taken.contains(Platform.keyFor($0)) }, id: \.self) { s in
                             Button(s) { name = s }
                         }
                     }
-                    .fixedSize()
+                    .menuStyle(.button).menuIndicator(.hidden).controlSize(.small).fixedSize()
                 }
-                TextField("Username or Email", text: $login, prompt: Text("Optional"))
+                PencilField(title: "Username or Email", text: $login, prompt: "Optional")
             } footer: {
-                Text("It's added to the list. Make its new password whenever you're ready.")
+                Text("Make its password whenever you're ready.")
             }
         }
     }
@@ -761,7 +756,7 @@ struct SealSavedSheet: View {
                   action: { ask = true }) {
             SealOptions(choice: $choice, allowUnsealed: false)
             Section {} footer: {
-                Text("The password it uses now is sealed, then the saved copies on this Mac, in Documents and in iCloud Drive are deleted. Nothing changes on \(p.label).")
+                Text("Nothing changes on \(p.label). The unsealed copies are deleted.")
             }
         }
         .confirmationDialog("Seal this password?", isPresented: $ask) {
@@ -803,8 +798,8 @@ struct ResealSheet: View {
             Section {
                 Toggle(isOn: $newPassword) {
                     Text("Make a New Password")
-                    Text(newPassword ? "You'll paste a new one on \(p.label). The current one is kept too."
-                                     : "Keeps the same password, so nothing changes on \(p.label).")
+                    Text(newPassword ? "You'll paste a new one on \(p.label). The old one is kept too."
+                                     : "Nothing changes on \(p.label).")
                 }
             }
             SealOptions(choice: $choice, allowUnsealed: false)
@@ -829,15 +824,14 @@ struct ResealSheet: View {
 struct LockScreen: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
-        ContentUnavailableView {
-            Label("Askesis Is Locked", systemImage: "lock.fill")
-        } description: {
-            Text(model.authFailed ? "Not unlocked. Try again, or use your Mac's password." : "Unlock with Touch ID or your Mac's password.")
+        Poster(title: "Askesis Is Locked",
+               text: model.authFailed ? "Not unlocked. Try again, or use your Mac's password." : "Unlock with Touch ID or your Mac's password.") {
+            Portrait(size: 250, asleep: true)
         } actions: {
             Button("Unlock") { model.authenticate() }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(.shaded).controlSize(.large)
                 .keyboardShortcut(.defaultAction)
-            if model.status?.protection.state == "locked" { Button("Use Recovery Key…") { model.recovering = true }.buttonStyle(.link) }
+            if model.status?.protection.state == "locked" { Button("Use Recovery Key…") { model.recovering = true }.buttonStyle(.underlined) }
         }
     }
 }

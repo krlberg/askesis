@@ -48,6 +48,8 @@ APPS: Dict[str, dict] = {
 MIN_SECONDS, MAX_SECONDS = 10 * 60, 30 * 86400
 LINK_SECONDS = 600
 SITE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
+BUNDLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9_-]+)+")
+KEEP = {"com.apple.preferences", "com.apple.mobilephone"}  # Settings is where a lock is removed; Phone is for emergencies
 ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 
 
@@ -142,6 +144,21 @@ def clean_sites(text: str) -> List[str]:
     return out
 
 
+def clean_apps(more: list) -> List[dict]:
+    """Apps you typed yourself, found in the App Store: [{"id": bundle ID, "name": ...}]."""
+    out: Dict[str, dict] = {}
+    for a in more:
+        ident, name = str(a.get("id") or ""), " ".join(str(a.get("name") or "").split())[:60]
+        if not BUNDLE.fullmatch(ident) or len(ident) > 155 or not name.isprintable():
+            raise SocialLockError("That app can't be blocked.")
+        if ident.lower() in KEEP:
+            raise SocialLockError(f"{name or ident} has to stay available.")
+        out.setdefault(ident, {"id": ident, "name": name or ident})
+    if len(out) > 50:
+        raise SocialLockError("That's more than 50 apps.")
+    return list(out.values())
+
+
 def _payload(ptype: str, ident: str, name: str, content: dict) -> dict:
     return dict({"PayloadType": ptype, "PayloadIdentifier": f"{ident}.{ptype}", "PayloadVersion": 1,
                  "PayloadUUID": str(uuid.uuid4()).upper(), "PayloadDisplayName": name}, **content)
@@ -168,7 +185,7 @@ def build_profile(rec: dict, password: str) -> bytes:
         "RemovalDate": end, "PayloadContent": content})
 
 
-def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False) -> dict:
+def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False, more: Optional[list] = None) -> dict:
     """Makes a lock and starts offering it to the iPhone. Nothing is blocked until it's installed there."""
     if not ready():
         raise SocialLockError("Set up the iPhone first.")
@@ -178,17 +195,17 @@ def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False)
         raise SocialLockError("Say first whether the last lock was installed.")
     if any(a not in APPS for a in apps):
         raise SocialLockError("Unknown app.")
-    extra = clean_sites(sites)
+    extra, typed = clean_sites(sites), clean_apps(more or [])
     apps = [a for a in APPS if a in apps]
-    if not apps and not extra:
+    if not apps and not extra and not typed:
         raise SocialLockError("Pick at least one app or website.")
     if not MIN_SECONDS <= seconds <= MAX_SECONDS:
         raise SocialLockError("An iPhone lock lasts between 10 minutes and 30 days.")
     until = core.round_time(core.round_at(time.time() + seconds))
     blocked = [s for a in apps for s in APPS[a]["sites"]]
     rec = {"id": f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}", "v": 1, "until": until,
-           "label": ", ".join([APPS[a]["label"] for a in apps] + extra),
-           "bundle_ids": [i for a in apps for i in APPS[a]["ids"]],
+           "label": ", ".join([APPS[a]["label"] for a in apps] + [t["name"] for t in typed] + extra),
+           "bundle_ids": list(dict.fromkeys([i for a in apps for i in APPS[a]["ids"]] + [t["id"] for t in typed])),
            "sites": blocked + [s for s in extra if s not in blocked], "no_new_apps": bool(no_new_apps)}
     password = core.new_password(24)
     rnd = core.round_at(until)

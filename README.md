@@ -1,73 +1,38 @@
-# Askesis
+<p align="center"><img src="docs/img/hero.webp" width="830" alt="Askesis. Lock yourself out of social media until a day you choose. A pencil drawing of Epictetus in a paper hat, who blinks, looks at you and smiles."></p>
 
-A Mac app for stepping away from social media. It gives your accounts new passwords you never see, and keeps them until a day you choose.
+<p align="center">
+  <a href="https://github.com/krlberg/askesis/releases/latest"><b>Download for Mac</b></a> &nbsp;·&nbsp;
+  <a href="PHILOSOPHY.md">Why</a> &nbsp;·&nbsp;
+  <a href="docs/HOW-IT-WORKS.md">How it works</a>
+</p>
 
-> From the Greek ἄσκησις, "exercise, training": self-discipline, built by holding back from what is quick and easy.
+Askesis gives your social media accounts new passwords that you never see, then seals them until a day you pick. Before that day there is no way to open them, for you or anyone else.
 
-**Status:** personal project, early, not independently audited. Apple silicon, macOS 14 or later.
+<p align="center"><img src="docs/img/steps.webp" width="830" alt="1. Get a new password. You paste it, but never see it. 2. Seal it until a day you choose. 3. Walk away. It opens on that day, not before."></p>
 
-## What it does
+<h2><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/what-dark.png"><img src="docs/img/what.png" height="44" alt="What it does"></picture></h2>
 
-- **Makes passwords you never see.** You copy and paste them; the app never shows them.
-- **Saves them encrypted.** AES-256-GCM, with a key held by the Mac's Secure Enclave and released by Touch ID. A recovery key, shown once, goes on paper.
-- **Seals them, if you want.** By date (nobody can open it earlier, you included), by a puzzle that takes days of computing, or both.
-- **Keeps copies** on this Mac, in Documents and in iCloud Drive. Nothing sealed is ever deleted, only archived.
+- **Seals passwords until a date.** The missing piece of the key is published on that day by a [public network](https://drand.love), not before. Changing your clock does nothing.
+- **Adds a puzzle as extra protection.** If that network ever disappears, days of computing open the seal instead. The puzzle always takes at least as long as the lock.
+- **Encrypts everything.** Touch ID opens it, and a recovery key on paper is your spare.
+- **Keeps copies** on your Mac and in your iCloud, so a lost Mac isn't a lost account.
 
-- **Locks apps on your iPhone** until a time you choose (see below).
+<p align="center"><img src="docs/img/screens.webp" width="830" alt="The Askesis window with a list of accounts, and the sheet where you choose how long to seal a password."></p>
 
-## How sealing works
+<h2><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/install-dark.png"><img src="docs/img/install.png" height="44" alt="Install"></picture></h2>
 
-| Seal | How it opens |
-|---|---|
-| **Date** | Timelock encryption with [drand](https://drand.love), a public randomness network. The missing piece of the key is only published at that time, so changing the clock does nothing. |
-| **Puzzle** | An RSW time-lock puzzle: a long chain of squarings that can't be split between computers. |
-| **Both** | The date, with the puzzle as a way in if drand ever disappears. |
+Mac only for now: Apple silicon, macOS 15 or later.
 
-A sealed password is also encrypted with your own key, so when the date comes it still takes Touch ID or the recovery key.
+1. Install Apple's Command Line Tools, if you don't have them: `xcode-select --install`
+2. [Download Askesis](https://github.com/krlberg/askesis/releases/latest), unzip it and move it to Applications.
+3. Open it. macOS will refuse the first time, because the app isn't notarized by Apple. Go to System Settings › Privacy & Security and choose **Open Anyway**.
 
-## iPhone locks
+Or [build it yourself](docs/HOW-IT-WORKS.md#build-it-yourself).
 
-The iPhone tab makes a configuration profile that blocks the apps and websites you pick, and hands it to the iPhone with a QR code. iOS removes it by itself at the end time. If that ever fails, the removal password opens from the app once the time has passed.
+<h2><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/know-dark.png"><img src="docs/img/know.png" height="44" alt="Good to know"></picture></h2>
 
-- iOS only obeys app blocks on a **supervised** iPhone. Apple Configurator does that, and it **erases the phone once**.
-- The profile travels over your local Wi-Fi without encryption, for at most 10 minutes, and contains the removal password. Use a network you trust.
-- It's a commitment tool. Erasing the iPhone still removes a lock.
-- **Not yet tested on a real supervised iPhone.** Start with a 15-minute lock.
+- A site can still reset a password by email or phone. Askesis gives you a checklist to close those doors first.
+- If you lose the Mac **and** the paper key, the passwords are gone.
+- It's young, made by one person, and nobody has audited it. Start with an account you could live without.
 
-## Limits worth knowing
-
-- Lose both the Mac and the paper key, and the passwords are gone.
-- Account names and email addresses are **not** encrypted.
-- An account can still be reset through its email or phone number. Remove the phone number and seal the mailbox too.
-- The Mac app is signed locally, not notarized.
-
-## Build
-
-You need Apple's Command Line Tools (`xcode-select --install`) and [Go](https://go.dev) for drand's `tle`.
-
-```bash
-GOBIN="$PWD/bin" go install github.com/drand/tlock/cmd/tle@v1.2.0
-./social-lock install
-```
-
-This compiles the app and puts it in Applications.
-
-## Tests
-
-They use throwaway folders and accounts, and never touch real passwords. The Mac needs to be awake and online, because drand is a network.
-
-```bash
-swiftc -O -swift-version 5 sociallock/app/VaultCrypto.swift sociallock/app/Crypt/main.swift -o bin/askesis-crypt
-for t in protect safety dates ui e2e phone; do python3 tests/test_$t.py; done
-```
-
-## Layout
-
-| Path | What |
-|---|---|
-| `sociallock/core.py` | Vaults, timelock, puzzles, copies |
-| `sociallock/plain.py` | Encrypted saved passwords, recovery key |
-| `sociallock/ui.py` | The private pipe between the app and the engine (no network port) |
-| `sociallock/phone.py` | iPhone locks |
-| `sociallock/app/` | The SwiftUI app |
-| `tests/` | End-to-end checks |
+[MIT licence](LICENSE)

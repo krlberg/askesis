@@ -999,6 +999,10 @@ class Vault:
             out.append(info)
         return out
 
+    def icloud_files(self) -> List[Path]:
+        """The files whose upload copies_state asks about."""
+        return [d / "key.tle" for d in copy_dirs(self.name) if "Mobile Documents" in str(d)]
+
     # --- status
     def status(self) -> dict:
         m = self.meta
@@ -1041,7 +1045,26 @@ function run(argv) {
         return 0
 
 
+_uploads: Dict[str, tuple] = {}  # path -> (that version of the file, what macOS said, when)
+
+
 def icloud_upload_state(path: Path) -> str:
+    """Asking macOS takes about 0.05 s a file, so the answer is kept: for good once this version of the file is
+    uploaded, for a few seconds while it isn't."""
+    try:
+        s = path.stat()
+        version = (s.st_ino, s.st_mtime_ns, s.st_size)
+    except OSError:
+        return "unknown"
+    known = _uploads.get(str(path))
+    if known and known[0] == version and (known[1] == "uploaded" or time.monotonic() - known[2] < 10):
+        return known[1]
+    state = _ask_icloud(path)
+    _uploads[str(path)] = (version, state, time.monotonic())
+    return state
+
+
+def _ask_icloud(path: Path) -> str:
     js = """
 ObjC.import('Foundation');
 function run(argv) {

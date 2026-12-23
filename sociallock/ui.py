@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 
@@ -182,11 +183,16 @@ def status(st: State) -> dict:
            "copies_expected": [str(p) for p in core.copy_dirs(v.name)], "opened": bool(st.opened)}
     others = [x for name, x in st.vaults.items() if x is not v and not name.startswith(core.OWN_PREFIX)]
     owns = own_vaults(st)
+    files = [f for x in [v, *others, *owns] if x.exists for f in x.icloud_files()]
+    if files:  # all at once: one after the other they would hold up the window
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(core.icloud_upload_state, files))
+    own_status = {x.name: vault_status(x) for x in others + owns}
     if v.exists:
         s = v.status()
         # Accounts with their own date: their passwords live in their own vault.
         for own in owns:
-            os_ = own.status()
+            os_ = own_status[own.name]
             for a, info in os_["accounts"].items():
                 if a in s["accounts"] and s["accounts"][a].get("vault") == own.name:
                     meta = {k: s["accounts"][a][k] for k in core.META_FIELDS if k in s["accounts"][a]}
@@ -205,7 +211,7 @@ def status(st: State) -> dict:
     out["protection"] = {"state": plain.state(), "readable_left": plain.readable_left(), "unchecked": plain.unreadable(),
                          "other_vaults": len(plain.other_vaults()),
                          "places": [str(p) for p in plain.places()]}
-    out["vaults"] = {x.name: vault_status(x) for x in others + owns}
+    out["vaults"] = own_status
     return out
 
 
@@ -302,7 +308,8 @@ def api(st: State, path: str, body: dict):
         return phone.status()
     if path == "phone-make":
         return phone.make([str(a) for a in body.get("apps") or []], str(body.get("sites") or ""), float(body["seconds"]),
-                          body.get("no_new_apps") is True)
+                          body.get("no_new_apps") is True,
+                          [m for m in body.get("more") or [] if isinstance(m, dict)])
     if path == "phone-confirm":
         return phone.confirm(str(body.get("id")))
     if path == "phone-discard":

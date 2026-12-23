@@ -43,24 +43,20 @@ struct SealOptions: View {
                 Toggle(isOn: $choice.seal.animation(.smooth(duration: 0.2))) {
                     Text("Seal Password")
                     Text(choice.seal ? "Nobody can open it early, not even you."
-                                     : "Saved on this Mac, in Documents and in iCloud Drive. You can copy it any time, but never see it.")
+                                     : "You can copy it any time, but never see it.")
                 }
             }
         }
         if choice.seal {
             Section {
-                Picker("Opens", selection: $choice.method.animation(.smooth(duration: 0.2))) {
-                    Text("On a Date").tag("drand")
-                    Text("After a Puzzle").tag("puzzle")
-                    Text("On a Date, with Puzzle Backup").tag("both")
-                }
+                PencilPicker(title: "Opens", selection: $choice.method.animation(.smooth(duration: 0.2)),
+                             options: [("drand", "On a Date"), ("puzzle", "After a Puzzle"), ("both", "On a Date, with Puzzle Backup")])
                 if choice.usesDate {
                     DurationPicker(date: $choice.date, start: 0)
                 }
                 if choice.usesPuzzle {
-                    Stepper(value: $choice.puzzleDays, in: (choice.method == "both" ? choice.dateDays : 1)...1825, step: 1) {
-                        LabeledContent(choice.method == "both" ? "Backup Puzzle" : "Puzzle", value: "\(Int(choice.puzzleDays)) days")
-                    }
+                    PencilStepper(title: choice.method == "both" ? "Backup Puzzle" : "Puzzle", value: $choice.puzzleDays,
+                                  range: (choice.method == "both" ? min(choice.dateDays, 1825) : 1)...1825) { "\(Int($0)) days" }
                 }
             } footer: {
                 Text(explanation)
@@ -73,9 +69,9 @@ struct SealOptions: View {
 
     private var explanation: String {
         switch choice.method {
-        case "drand": return "Opens on the date from anywhere, even if this Mac is gone. There's no backup way in, so the date has to work."
-        case "puzzle": return "Opens once this Mac has computed for about that long, after you start unlocking. Time asleep or switched off doesn't count."
-        default: return "Opens on the date. The puzzle is a backup way in if the date service ever stops working."
+        case "drand": return "There's no backup way in if the date service ever stops."
+        case "puzzle": return "That much computing, once you start unlocking. Sleep doesn't count."
+        default: return "The puzzle is a way in if the date service ever stops."
         }
     }
 

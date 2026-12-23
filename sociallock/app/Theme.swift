@@ -1,4 +1,4 @@
-// Askesis: small shared pieces: hex colours and the Settings-style account icons.
+// Askesis: small shared pieces: hex colours and the drawing for each account.
 
 import SwiftUI
 
@@ -9,63 +9,50 @@ extension Color {
     }
 }
 
-/// An account's icon in the System Settings style: a white Apple symbol on a system-coloured rounded square.
+/// An account's drawing: a few pencil strokes that hint at what it is.
 struct PlatformTile: View {
     let platform: Platform
     var size: CGFloat = 24
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-            .fill(platform.tint.gradient)
-            .frame(width: size, height: size)
-            .overlay {
-                if let symbol = platform.glyph {
-                    Image(systemName: symbol)
-                        .font(.system(size: size * 0.55, weight: .medium))
-                        .foregroundStyle(.white)
-                } else {
-                    Text(platform.letter)
-                        .font(.system(size: size * 0.55, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-            }
-            .accessibilityHidden(true)
+        if let mark = platform.mark {
+            MarkView(mark: mark, size: size, colour: platform.pencil)
+        } else {
+            Text(platform.letter).font(.hand(size * 0.85)).frame(width: size, height: size)
+                .background { Shade(colour: platform.pencil, seed: platform.key.seed).offset(x: size * 0.07, y: size * 0.07) }.accessibilityHidden(true)
+        }
     }
 }
 
 extension Platform {
-    var tint: Color {
+    var mark: Mark? {
         switch key {
-        case "proton": return .purple
-        case "tuta", "gmail": return .red
-        case "outlook", "linkedin": return .blue
-        case "icloud": return .cyan
-        case "discord": return .indigo
-        case "instagram": return .pink
-        case "tiktok", "x": return Color(nsColor: .systemGray)
-        case "reddit": return .orange
-        default: return .gray
-        }
-    }
-    var glyph: String? {
-        switch key {
-        case "proton", "tuta", "gmail", "outlook": return "envelope.fill"
-        case "icloud": return "icloud.fill"
-        case "mail": return "at"
-        case "discord": return "bubble.left.and.bubble.right.fill"
-        case "instagram": return "camera.fill"
-        case "linkedin": return "briefcase.fill"
-        case "tiktok": return "music.note"
-        case "reddit": return "arrowshape.up.fill"
-        case "x": return "xmark"
+        case "proton", "tuta", "gmail", "outlook": return .envelope
+        case "icloud": return .cloud
+        case "mail": return .at
+        case "discord": return .chat
+        case "instagram": return .camera
+        case "linkedin": return .briefcase
+        case "tiktok": return .note
+        case "reddit": return .arrowUp
+        case "x": return .cross
         default: return nil
         }
     }
-    var letter: String {
+    /// The coloured pencil its drawing is shaded with.
+    var pencil: UInt32 {
         switch key {
-        case "tuta": return "T"
-        case "gmail": return "G"
-        case "outlook": return "O"
-        default: return String(label.prefix(1)).uppercased()
+        case "proton": return 0x8B6FD6
+        case "tuta", "gmail": return 0xD0574B
+        case "outlook", "linkedin": return 0x3F78BD
+        case "icloud": return 0x5AA9D6
+        case "discord": return 0x6A74D8
+        case "instagram": return 0xD9598F
+        case "tiktok": return 0x35AFAA
+        case "reddit": return 0xE8732F
+        case "x": return 0x8E8E94
+        case "snapchat": return 0xF0C62B
+        default: return 0xE0A63A
         }
     }
+    var letter: String { String(label.prefix(1)).uppercased() }
 }

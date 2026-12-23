@@ -51,7 +51,7 @@ struct PhoneView: View {
                         Section {
                             Button("New iPhone Lock…") { model.phoneMaking = true }
                         } footer: {
-                            Text(s.first("ended") == nil ? "Start with a 15-minute test, to see it lock and unlock by itself." : "")
+                            Text(s.first("ended") == nil ? "Start with a 15-minute test." : "")
                         }
                     }
                     ended(s.locks.filter { $0.state == "ended" })
@@ -62,11 +62,9 @@ struct PhoneView: View {
                     }
                 }
             } else {
-                Section { ProgressView().frame(maxWidth: .infinity) }
+                Section { PencilWait().frame(maxWidth: .infinity) }
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Askesis")
         .task {
             while !Task.isCancelled {
                 await model.refreshPhone()
@@ -85,14 +83,17 @@ struct PhoneView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "iphone").font(.system(size: 44, weight: .light)).foregroundStyle(.tint)
-            Text("iPhone").font(.title2.bold())
-            Text("Lock apps and websites on your iPhone until a time you choose. It unlocks by itself.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .center, spacing: 18) {
+            MarkView(mark: .phone, size: 118, colour: 0x5AA9D6).frame(width: 120)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("iPhone").font(.hand(42))
+                Text("Lock apps and websites until a time you choose.")
+                    .font(.text(14.5)).foregroundStyle(Ink.soft).lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 8)
+        .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
     }
 
@@ -102,19 +103,19 @@ struct PhoneView: View {
                 Button("Show Steps…") { showingSteps = true }
             } label: {
                 Text("Set Up Your iPhone")
-                Text("Needed once. It erases the iPhone, so back it up first.")
+                Text("Once. It erases the iPhone, so back it up first.")
             }
         } footer: {
-            Text("Without this, iOS ignores the app block, and your own passcode could remove it at any time.")
+            Text("Without this, iOS ignores app blocks.")
         }
     }
 
     private func active(_ lock: PhoneStatus.Lock) -> some View {
         Section("Locked Now") {
             LabeledContent {
-                Text("\(Words.left(lock.end.timeIntervalSince(model.now))) left").foregroundStyle(.secondary).monospacedDigit()
+                Text("\(Words.left(lock.end.timeIntervalSince(model.now))) left").foregroundStyle(Ink.soft).monospacedDigit()
             } label: {
-                Label(lock.label, systemImage: "lock.fill")
+                Text(lock.label)
                 Text("Until \(Words.when(lock.end))")
             }
         }
@@ -150,9 +151,40 @@ struct PhoneView: View {
             } header: {
                 Text("Ended")
             } footer: {
-                Text("If the iPhone didn't unlock by itself, Still Locked? shows the password that removes the lock.")
+                Text("If it didn't unlock by itself, Still Locked? shows the password that removes the lock.")
             }
         }
+    }
+}
+
+/// Something you typed yourself: a website, or an app found in the App Store.
+struct PhoneExtra: Codable, Identifiable, Hashable {
+    let id: String  // the address, or the app's bundle ID
+    let name: String
+    let site: Bool
+
+    static var saved: [PhoneExtra] {
+        get { UserDefaults.standard.data(forKey: "phoneExtras").flatMap { try? JSONDecoder().decode([PhoneExtra].self, from: $0) } ?? [] }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "phoneExtras") }
+    }
+}
+
+/// Apple's public App Store search. It only gets the name you typed, and only when you ask.
+enum AppStore {
+    struct Found: Decodable, Identifiable {
+        let bundleId: String, trackName: String, sellerName: String?
+        var id: String { bundleId }
+        /// "Duolingo: Language Lessons" is just Duolingo.
+        var name: String { trackName.components(separatedBy: CharacterSet(charactersIn: ":|")).first!.components(separatedBy: " - ").first!.components(separatedBy: " – ").first!.trimmingCharacters(in: .whitespaces) }
+    }
+    private struct Reply: Decodable { let results: [Found] }
+
+    static func find(_ name: String) async throws -> [Found] {
+        var u = URLComponents(string: "https://itunes.apple.com/search")!
+        u.queryItems = [.init(name: "term", value: name), .init(name: "entity", value: "software"), .init(name: "limit", value: "4"),
+                        .init(name: "country", value: Locale.current.region?.identifier ?? "US")]
+        let (data, _) = try await URLSession(configuration: .ephemeral).data(from: u.url!)
+        return try JSONDecoder().decode(Reply.self, from: data).results
     }
 }
 
@@ -160,7 +192,10 @@ struct NewPhoneLockSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     @State private var picked: Set<String> = []
-    @State private var sites = ""
+    @State private var extras = PhoneExtra.saved
+    @State private var typed = ""
+    @State private var found: [AppStore.Found] = []
+    @State private var note: String?  // what the search says
     @State private var minutes = 15
     @State private var noNewApps = false
     @State private var asking = false
@@ -171,27 +206,46 @@ struct NewPhoneLockSheet: View {
 
     var body: some View {
         SheetForm(title: "New iPhone Lock", primary: making ? "Preparing…" : "Continue",
-                  primaryDisabled: making || (picked.isEmpty && sites.trimmingCharacters(in: .whitespaces).isEmpty),
-                  action: { asking = true }) {
-            Section("Apps and Their Websites") {
+                  primaryDisabled: making || (picked.isEmpty && word.isEmpty),
+                  action: { if word.isEmpty { asking = true } else { add() } }) {
+            Section("Apps and Websites") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading, spacing: 10) {
                     ForEach(model.phone?.apps ?? []) { app in
                         Toggle(app.label, isOn: Binding(get: { picked.contains(app.key) },
                                                         set: { if $0 { picked.insert(app.key) } else { picked.remove(app.key) } }))
-                            .toggleStyle(.checkbox)
+                    }
+                    ForEach(extras) { x in
+                        Toggle(isOn: Binding(get: { picked.contains(x.id) },
+                                             set: { if $0 { picked.insert(x.id) } else { picked.remove(x.id) } })) {
+                            Text(x.name).lineLimit(1).truncationMode(.middle)
+                        }
+                            .contextMenu { Button("Remove From List") { forget(x) } }
+                            .help(x.site ? "Website" : "App only. Add its website too if it has one.")
                     }
                 }
                 .padding(.vertical, 4)
+                HStack(spacing: 10) {
+                    PencilField(title: "Add", text: $typed, prompt: "Any app, or example.com").onSubmit(add)
+                    Button("Add") { add() }.controlSize(.small).disabled(word.isEmpty)
+                }
+                ForEach(found) { app in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(app.name).lineLimit(1)
+                            Text(app.sellerName ?? "").font(.text(13)).foregroundStyle(Ink.soft).lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Block") { take(PhoneExtra(id: app.bundleId, name: app.name, site: false)) }.controlSize(.small)
+                    }
+                }
+                if let note { Text(note).foregroundStyle(Ink.soft) }
             }
             Section {
-                TextField("Other Websites", text: $sites, prompt: Text("example.com, another.com"))
                 Toggle(isOn: $noNewApps) {
                     Text("Hide the App Store")
                     Text("No new apps can be installed while it's locked.")
                 }
-                Picker("Lock For", selection: $minutes) {
-                    ForEach(Self.lengths, id: \.0) { Text($0.1).tag($0.0) }
-                }
+                PencilPicker(title: "Lock For", selection: $minutes, options: Self.lengths)
             }
         }
         .confirmationDialog("Lock for \(Self.lengths.first { $0.0 == minutes }?.1.lowercased() ?? "")?", isPresented: $asking) {
@@ -201,11 +255,55 @@ struct NewPhoneLockSheet: View {
         }
     }
 
+    private var word: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// A website goes straight on the list; an app is looked up first.
+    private func add() {
+        let w = word
+        guard !w.isEmpty else { return }
+        found = []; note = nil
+        if let known = model.phone?.apps.first(where: { $0.label.lowercased() == w.lowercased() }) {
+            picked.insert(known.key); typed = ""
+        } else if w.contains("."), !w.contains(" ") {
+            var host = w.lowercased()
+            if let r = host.range(of: "://") { host = String(host[r.upperBound...]) }
+            host = String(host.prefix { !"/:?#".contains($0) })
+            if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
+            guard host.wholeMatch(of: #/([a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9\-]{1,62}/#) != nil else { note = "That isn't a website address."; return }
+            take(PhoneExtra(id: host, name: host, site: true))
+        } else {
+            note = "Looking in the App Store…"
+            Task {
+                do {
+                    let apps = try await AppStore.find(w)
+                    guard word == w else { return }
+                    found = apps
+                    note = apps.isEmpty ? "No app called “\(w)”." : nil
+                } catch { note = "Couldn't reach the App Store." }
+            }
+        }
+    }
+
+    private func take(_ x: PhoneExtra) {
+        if !extras.contains(where: { $0.id == x.id }) { extras.append(x); PhoneExtra.saved = extras }
+        picked.insert(x.id)
+        typed = ""; found = []; note = nil
+    }
+
+    private func forget(_ x: PhoneExtra) {
+        extras.removeAll { $0.id == x.id }; picked.remove(x.id)
+        PhoneExtra.saved = extras
+    }
+
     private func make() {
         making = true
+        let mine = extras.filter { picked.contains($0.id) }
         model.run {
             defer { making = false }
-            model.phone = try await model.call("phone-make", ["apps": Array(picked), "sites": sites, "seconds": minutes * 60,
+            model.phone = try await model.call("phone-make", ["apps": model.phone?.apps.map(\.key).filter(picked.contains) ?? [],
+                                                              "sites": mine.filter(\.site).map(\.id).joined(separator: " "),
+                                                              "more": mine.filter { !$0.site }.map { ["id": $0.id, "name": $0.name] },
+                                                              "seconds": minutes * 60,
                                                               "no_new_apps": noNewApps], as: PhoneStatus.self)
             dismiss()
             try? await Task.sleep(for: .milliseconds(400))  // one sheet closes before the next opens
@@ -229,21 +327,21 @@ struct InstallPhoneLockSheet: View {
                 if let link, let qr = Self.qr(link.url) {
                     VStack(spacing: 10) {
                         Image(nsImage: qr).interpolation(.none).resizable().frame(width: 148, height: 148)
-                            .padding(8).background(.white, in: RoundedRectangle(cornerRadius: 12))
+                            .padding(14).background { Color.white; Frame(radius: 10, width: 2, seed: 14).fill(Ink.lead) }
                             .accessibilityLabel("QR code for the iPhone")
                         if link.fetched {
-                            Label("The iPhone has downloaded it", systemImage: "checkmark.circle.fill").symbolRenderingMode(.multicolor)
+                            Label("The iPhone has downloaded it", mark: .ok)
                         } else {
                             HStack(spacing: 4) {
                                 Text("Works for")
                                 Text(timerInterval: Date.now...max(Date.now, Date(timeIntervalSince1970: link.expires)), countsDown: true).monospacedDigit()
                             }
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Ink.soft)
                         }
                     }
                     .frame(maxWidth: .infinity)
                 } else {
-                    Text("The code has expired. Close this, answer No, and make a new lock.").foregroundStyle(.secondary)
+                    Text("The code has expired. Close this, answer No, and make a new lock.").foregroundStyle(Ink.soft)
                 }
             }
             Section {
@@ -253,7 +351,7 @@ struct InstallPhoneLockSheet: View {
                     Text("3. In Settings, tap Profile Downloaded, then Install.")
                 }
             } footer: {
-                Text("If the Mac asks whether to accept incoming connections, choose Allow. The link closes when you're done.")
+                Text("If the Mac asks about incoming connections, choose Allow.")
             }
         }
         .interactiveDismissDisabled()
@@ -284,7 +382,7 @@ struct PhoneSetupSheet: View {
             dismiss()
         }) {
             Section {
-                Text("iOS only obeys app blocks on a “supervised” iPhone. Switching that on erases the phone once; you then restore your backup.")
+                Text("iOS only obeys app blocks on a “supervised” iPhone. Turning that on erases the phone once.")
             }
             Section("Before You Erase") {
                 step("Know your Apple Account password, and have a second way to get its codes (this Mac, or another phone number).")
@@ -311,6 +409,6 @@ struct PhoneSetupSheet: View {
     }
 
     private func step(_ text: String) -> some View {
-        Label { Text(text).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(.secondary) }
+        Label { Text(text).fixedSize(horizontal: false, vertical: true) } icon: { MarkView(mark: .bullet, size: 16) }
     }
 }

@@ -1,6 +1,7 @@
 // Draws the Askesis icon into an .iconset folder: a pencil drawing of Epictetus, who taught askesis (training), on a
 // white paper tile (Apple's icon grid). An original drawing, stroke by stroke; the same every time it's built.
-// Usage: make_icon <out.iconset> [preview.png]
+// Usage: make_icon <out.iconset> [folder]   (the folder gets Portrait.png, the drawing alone, and Face-*.png, the
+// same drawing in other poses, so that in the app he can blink, turn his head and smile)
 import Cocoa
 
 func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
@@ -39,19 +40,48 @@ func curve(_ p: [P], steps: Int = 14) -> [P] {
 
 func pts(_ v: [CGFloat]) -> [P] { stride(from: 0, to: v.count - 1, by: 2).map { P(x: v[$0], y: v[$0 + 1]) } }
 
+/// What his face is doing.
+struct Pose {
+    var turn: CGFloat = 0   // radians: below 0 he turns towards you, above 0 away
+    var eyes: CGFloat = 1   // 1 open, 0 closed
+    var smile: CGFloat = 0  // 0...1
+    var nod: CGFloat = 0    // radians: below 0 the head tips back
+    var mouth: CGFloat = 0  // 0 shut, 1 wide open
+    var brow: CGFloat = 0   // how far the brows come down
+    var hat: CGFloat = 0    // how high the hat jumps
+    var askew: CGFloat = 0  // and how crooked it is
+    var spray = false
+}
+
 /// One hand and one pencil.
 final class Pencil {
     let ctx: CGContext
     let bold: CGFloat  // small icons need thicker, darker lines
     var dice = Dice(s: 1135)
+    var turn: CGFloat = 0  // set while drawing the head
+    var nod: CGFloat = 0
+    var loose = CGAffineTransform.identity  // for the hat, when it isn't sitting on the head
+    var lift: CGFloat = 0  // how far the part being drawn sticks out of the face
+    var ball: CGFloat = 215  // half its width
     init(_ ctx: CGContext, bold: CGFloat) { self.ctx = ctx; self.bold = bold }
+
+    /// Where a point of the head goes when it turns: the head is treated as a ball, seen from the front.
+    func turned(_ point: P) -> P {
+        let p = point.applying(loose)
+        if turn == 0 && nod == 0 { return p }
+        let middle: CGFloat = 480, u = max(-1, min(1, (p.x - middle) / ball))
+        let near = (1 - u * u) * 190 + lift
+        let x = middle + (p.x - middle) * cos(turn) + near * sin(turn)
+        let lean = turn * 0.07 + nod, dx = x - 440, dy = p.y - 720  // and it leans a little, from the neck
+        return P(x: 440 + dx * cos(lean) - dy * sin(lean), y: 720 + dx * sin(lean) + dy * cos(lean))
+    }
 
     /// A stroke: it wobbles a little, and is thin and light at both ends.
     func stroke(_ line: [P], width: CGFloat, dark: CGFloat, wobble: CGFloat = 1.6, taper: Bool = true) {
         guard line.count > 1 else { return }
         let a = dice.next() * 6, b = dice.next() * 6, dx = dice.around(wobble), dy = dice.around(wobble)
         let q = line.enumerated().map { i, p in
-            P(x: p.x + dx + sin(CGFloat(i) * 0.33 + a) * wobble * 0.6, y: p.y + dy + sin(CGFloat(i) * 0.27 + b) * wobble * 0.6)
+            turned(P(x: p.x + dx + sin(CGFloat(i) * 0.33 + a) * wobble * 0.6, y: p.y + dy + sin(CGFloat(i) * 0.27 + b) * wobble * 0.6))
         }
         ctx.setLineCap(.round)
         for i in 1..<q.count {
@@ -67,10 +97,11 @@ final class Pencil {
         for i in 0..<passes { stroke(c, width: width * (i == 0 ? 1 : 0.6), dark: dark * (i == 0 ? 1 : 0.6), wobble: i == 0 ? 1 : 3.4, taper: i > 0) }
     }
     /// Parallel strokes inside a shape.
-    func hatch(_ shape: [CGFloat], angle: CGFloat, gap: CGFloat, width: CGFloat = 3, dark: CGFloat = 0.4) {
+    func hatch(_ shape: [CGFloat], angle: CGFloat, gap: CGFloat, width: CGFloat = 3, dark: CGFloat = 0.4, sharp: Bool = false) {
         let path = CGMutablePath(); path.addLines(between: curve(pts(shape + shape.prefix(2)))); path.closeSubpath()
         let b = path.boundingBox, r = hypot(b.width, b.height) / 2, d = P(x: cos(angle), y: sin(angle))
-        ctx.saveGState(); ctx.addPath(path); ctx.clip()
+        let edge = CGMutablePath(); edge.addLines(between: (sharp ? pts(shape) : curve(pts(shape + shape.prefix(2)))).map(turned)); edge.closeSubpath()
+        ctx.saveGState(); ctx.addPath(edge); ctx.clip()
         var o = -r
         while o < r {
             let m = P(x: b.midX - d.y * o, y: b.midY + d.x * o), l = r * (0.9 + dice.next() * 0.2), bow = dice.around(5) + 5
@@ -80,161 +111,283 @@ final class Pencil {
         }
         ctx.restoreGState()
     }
-    func erase(_ v: [CGFloat]) {
-        let path = CGMutablePath(); path.addLines(between: curve(pts(v + v.prefix(2)))); path.closeSubpath()
+    func erase(_ v: [CGFloat], sharp: Bool = false) {
+        let path = CGMutablePath(); path.addLines(between: (sharp ? pts(v) : curve(pts(v + v.prefix(2)))).map(turned)); path.closeSubpath()
         ctx.saveGState(); ctx.setBlendMode(.clear); ctx.addPath(path); ctx.fillPath(); ctx.restoreGState()
     }
 }
 
-func portrait(_ p: Pencil, small: Bool) {
-    let down = CGFloat.pi / 2
-    // the cloak: folds over his left shoulder
-    p.contour([400, 770, 330, 788, 250, 820, 196, 880, 170, 980], width: 6)
-    p.contour([624, 770, 700, 788, 776, 822, 828, 880, 856, 980], width: 6)
-    p.hatch([640, 775, 760, 812, 830, 880, 860, 990, 560, 990, 600, 880], angle: 2.2, gap: 13, dark: 0.5)
-    if !small {
-        p.hatch([690, 800, 790, 840, 850, 940, 850, 990, 720, 990], angle: 0.9, gap: 14, dark: 0.4)
-        p.hatch([372, 785, 300, 806, 268, 880, 262, 990, 330, 990, 340, 880], angle: 1.2, gap: 14, dark: 0.35)
-        p.contour([380, 780, 322, 840, 300, 910, 300, 990], width: 4, dark: 0.6, passes: 2)
-        p.contour([346, 800, 280, 850, 250, 920, 244, 990], width: 4, dark: 0.5, passes: 2)
-        p.contour([672, 784, 640, 860, 560, 930, 440, 985], width: 5, dark: 0.7, passes: 2)
-        p.contour([724, 802, 700, 890, 640, 950, 560, 990], width: 4, dark: 0.6, passes: 2)
+func portrait(_ p: Pencil, small: Bool, pose: Pose = Pose()) {
+    // Three-quarter view, turned to the right. Light comes from the right, so the near side is in shade.
+    func random(in poly: [P], _ n: Int) -> [P] {
+        let path = CGMutablePath(); path.addLines(between: poly); path.closeSubpath()
+        let b = path.boundingBox; var out: [P] = []
+        while out.count < n {
+            let q = P(x: b.minX + p.dice.next() * b.width, y: b.minY + p.dice.next() * b.height)
+            if path.contains(q) { out.append(q) }
+        }
+        return out
+    }
+    func along(_ c: [P], _ t: CGFloat) -> P {
+        let x = max(0, min(1, t)) * CGFloat(c.count - 1), i = min(Int(x), c.count - 2), f = x - CGFloat(i)
+        return P(x: c[i].x + (c[i + 1].x - c[i].x) * f, y: c[i].y + (c[i + 1].y - c[i].y) * f)
     }
 
-    // hair: curls around the head, then strands inside them
-    let hair: [CGFloat] = [350, 560, 326, 520, 318, 478, 292, 440, 296, 388, 318, 352, 326, 300, 360, 264, 404, 246, 446, 212, 512, 204, 578, 212, 622, 246, 664, 264, 700, 300, 706, 352, 728, 388, 732, 440, 706, 478, 698, 520, 674, 560]
-    p.erase(hair)
-    let curls = small ? 15 : 46
-    for ring in 0..<(small ? 1 : 3) {
-        for i in 0..<curls {
-            let t = CGFloat(i) / CGFloat(curls - 1), a = .pi * (1.12 * t - 1.06)
-            let grow = 1 - CGFloat(ring) * 0.115
-            let c = P(x: 512 + cos(a) * 184 * grow + p.dice.around(7), y: 402 + sin(a) * 168 * grow + p.dice.around(7) + (abs(cos(a)) > 0.93 ? 24 : 0))
-            let r = (small ? 30 : 21) + p.dice.next() * 9, turn: CGFloat = cos(a) < 0 ? -1 : 1, start = a + p.dice.around(0.8)
-            let spiral = (0...22).map { k -> P in
-                let u = CGFloat(k) / 22, w = start + turn * u * 5.2, rr = r * (1 - u * 0.72)
-                return P(x: c.x + cos(w) * rr, y: c.y + sin(w) * rr)
+    // the cloak
+    p.contour([322, 742, 260, 768, 180, 808, 128, 876, 104, 990], width: 6)
+    p.contour([652, 800, 720, 822, 796, 866, 838, 926, 852, 990], width: 5)
+    if !small {
+        p.hatch([318, 748, 190, 812, 120, 910, 106, 1000, 340, 1000, 306, 880], angle: 2.1, gap: 13, dark: 0.5)
+        p.hatch([230, 796, 140, 870, 106, 1000, 240, 1000], angle: 0.9, gap: 14, dark: 0.4)
+        p.contour([326, 746, 346, 830, 430, 920, 560, 992], width: 5, dark: 0.75, passes: 2)
+        p.contour([290, 760, 304, 860, 374, 944, 460, 996], width: 4, dark: 0.6, passes: 2)
+        p.contour([240, 782, 244, 880, 294, 996], width: 4, dark: 0.55, passes: 2)
+        p.contour([184, 814, 174, 900, 194, 996], width: 4, dark: 0.45, passes: 2)
+        p.contour([706, 818, 700, 890, 650, 992], width: 4, dark: 0.5, passes: 2)
+        p.contour([764, 846, 768, 916, 744, 992], width: 4, dark: 0.45, passes: 2)
+        p.hatch([708, 824, 790, 866, 836, 930, 850, 996, 760, 996, 720, 900], angle: 2.2, gap: 15, dark: 0.3)
+    }
+    // the neck, behind the beard
+    p.contour([322, 560, 334, 630, 332, 696, 322, 746], width: 5, dark: 0.75)
+    p.hatch([324, 560, 400, 600, 440, 760, 520, 880, 430, 890, 350, 810, 324, 740], angle: 2.0, gap: small ? 15 : 10, dark: 0.55)
+    if !small { p.hatch([324, 560, 392, 600, 420, 730, 420, 830, 344, 780], angle: 1.0, gap: 12, dark: 0.45) }
+
+    // everything from here on turns with the head
+    p.turn = pose.turn; p.nod = pose.nod
+    p.dice = Dice(s: 71)
+    // the far side of the face: forehead, eye socket, cheekbone
+    p.contour([650, 286, 662, 326, 668, 372, 664, 404, 656, 428, 664, 456, 674, 486, 672, 524, 662, 564, 656, 600], width: small ? 7 : 5, dark: 0.85)
+    // hair: curls around the skull
+    let hair: [P] = curve(pts([656, 290, 640, 250, 596, 214, 528, 190, 446, 190, 374, 220, 320, 274, 290, 348, 286, 430, 298, 500, 318, 566,
+                               352, 574, 344, 520, 334, 470, 350, 436, 384, 440, 396, 396, 416, 346, 464, 308, 536, 286, 606, 280, 656, 290]), steps: 6)
+    if !small {
+        p.contour([654, 288, 636, 248, 592, 212, 526, 188, 446, 188, 372, 218, 318, 274, 287, 350, 284, 430, 296, 500, 316, 566], width: 4, dark: 0.6)
+        p.hatch([440, 192, 360, 232, 300, 320, 288, 430, 318, 566, 348, 570, 336, 470, 384, 436, 410, 350, 480, 296], angle: 1.15, gap: 10, dark: 0.35)
+        p.contour([398, 430, 400, 386, 420, 344, 466, 308, 536, 288, 606, 282, 650, 292], width: 3, dark: 0.35, passes: 2)
+    } else { p.hatch([440, 192, 360, 232, 300, 320, 288, 430, 318, 566, 348, 570, 336, 470, 384, 436, 410, 350, 480, 296], angle: 1.15, gap: 14, dark: 0.45) }
+    for (i, c) in random(in: hair, small ? 30 : 360).enumerated() {
+        let back = max(0, min(1, (470 - c.x) / 180)), r = (small ? 22 : 13) + p.dice.next() * 11
+        let turn: CGFloat = p.dice.next() < 0.75 ? -1 : 1
+        let start = atan2(c.y - 420, c.x - 480) + p.dice.around(1.1), wound: CGFloat = 2.6 + p.dice.next() * 1.6
+        let spiral = (0...18).map { k -> P in
+            let u = CGFloat(k) / 18, w = start + turn * u * wound, rr = r * (1 - u * 0.55)
+            return P(x: c.x + cos(w) * rr, y: c.y + sin(w) * rr)
+        }
+        p.stroke(spiral, width: small ? 5 : 3.8, dark: 0.5 + back * 0.28 + p.dice.around(0.1))
+        if !small, i % 2 == 0, back > 0.3 { p.stroke(spiral.map { P(x: $0.x + 4, y: $0.y + 4) }, width: 3.2, dark: 0.5) }
+    }
+    // the near ear
+    p.erase([336, 456, 356, 440, 378, 450, 384, 480, 376, 512, 366, 540, 350, 546, 342, 516])
+    p.contour([342, 476, 346, 450, 364, 440, 382, 454, 384, 484, 376, 510, 370, 536, 356, 548, 344, 532], width: 5, dark: 0.85)
+    if !small {
+        p.contour([350, 478, 360, 460, 372, 468, 370, 490, 358, 504, 357, 522], width: 3.6, dark: 0.65, passes: 2)
+        p.hatch([352, 474, 368, 466, 368, 492, 356, 512], angle: 2.0, gap: 7, dark: 0.6)
+    }
+
+    // a hat, folded from a sheet of newspaper
+    p.ball = 330
+    p.loose = CGAffineTransform(translationX: 470, y: 300 - pose.hat * 50).rotated(by: pose.askew).translatedBy(x: -470, y: -300)
+    let brim = curve(pts([236, 326, 340, 334, 470, 326, 590, 304, 698, 268]), steps: 6).flatMap { [$0.x, $0.y] }
+    p.erase(brim + [670, 196, 648, 200, 452, 50, 284, 250, 260, 254], sharp: true)
+    func edge(_ v: [CGFloat], width: CGFloat = 5.5, dark: CGFloat = 0.85, passes: Int = 2) {
+        let c = curve(pts(v), steps: 18)
+        for i in 0..<passes { p.stroke(c, width: width * (i == 0 ? 1 : 0.6), dark: dark * (i == 0 ? 1 : 0.55), wobble: i == 0 ? 0.8 : 3, taper: i > 0) }
+    }
+    p.hatch([284, 250, 452, 50, 468, 258], angle: 2.0, gap: small ? 17 : 13, dark: small ? 0.4 : 0.3, sharp: true)
+    if !small {
+        p.hatch([284, 250, 452, 50, 402, 172, 380, 258], angle: 1.1, gap: 15, dark: 0.22, sharp: true)
+        // columns of print
+        p.ctx.saveGState()
+        let page = CGMutablePath(); page.addLines(between: pts([296, 246, 452, 64, 632, 200, 576, 230, 470, 252]).map(p.turned)); page.closeSubpath()
+        p.ctx.addPath(page); p.ctx.clip()
+        for (x0, x1, top, slope) in [(330, 456, 128, 0.02), (478, 634, 112, -0.2)] as [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+            for row in 0..<8 {
+                let y = top + CGFloat(row) * 16.5
+                let from = x0 < 460 ? max(x0, 452 - (y - 62) * 0.8) : x0, to = x0 < 460 ? x1 : min(x1, 452 + (y - 66 + 24) * 1.18)
+                if to - from < 26 || y > 244 + slope * (to - 470) { continue }
+                let n = Int((to - from) / 5)
+                p.stroke((0...n).map { k in
+                    let x = from + CGFloat(k) * 5
+                    return P(x: x, y: y + (x - 470) * slope + (k % 2 == 0 ? 2.6 : -2.6) * (0.4 + p.dice.next()))
+                }, width: row == 0 ? 4.4 : 2.3, dark: row == 0 ? 0.6 : 0.42, wobble: 0.6, taper: false)
             }
-            p.stroke(spiral, width: small ? 5 : 4.2, dark: (cos(a) > 0.1 ? 0.88 : 0.62) - CGFloat(ring) * 0.06)
-            if !small, cos(a) > 0 || i % 3 == 0 { p.stroke(spiral.map { P(x: $0.x + 5, y: $0.y + 5) }, width: 3.4, dark: 0.5) }
         }
+        p.ctx.restoreGState()
+        // the folded brim is in its own shade
+        p.hatch([238, 324, 262, 256, 470, 262, 470, 326, 340, 334], angle: 1.35, gap: 15, dark: 0.26, sharp: true)
+        edge([318, 246, 454, 84], width: 2.8, dark: 0.4)
+        edge([462, 60, 471, 256], width: 3.8, dark: 0.6)
     }
-    if !small { p.hatch([610, 262, 690, 300, 712, 380, 716, 460, 690, 545, 656, 560, 664, 420, 640, 330], angle: 1.9, gap: 10, dark: 0.45) }
+    edge([284, 250, 452, 50], width: small ? 9 : 5.5); edge([452, 50, 648, 200], width: small ? 9 : 5.5)
+    edge([260, 254, 370, 264, 470, 258, 576, 234, 670, 196], width: small ? 7 : 5)
+    edge([236, 326, 260, 254], width: small ? 8 : 5); edge([670, 196, 698, 268], width: small ? 8 : 5)
+    edge([236, 326, 340, 334, 470, 326, 590, 304, 698, 268], width: small ? 9 : 6)
+    p.loose = .identity
+    if !small && pose.hat == 0 {  // the shadow it casts on him
+        p.hatch([340, 342, 400, 338, 500, 330, 600, 310, 652, 294, 652, 314, 560, 336, 430, 352, 342, 362], angle: 2.2, gap: 8, dark: 0.42)
+    }
+    p.ball = 215; p.dice = Dice(s: 72)
 
-    // the face
-    let face: [CGFloat] = [372, 560, 366, 470, 374, 390, 410, 330, 460, 304, 512, 298, 564, 304, 614, 330, 650, 390, 658, 470, 652, 560, 600, 640, 512, 660, 424, 640]
-    p.erase(face)
-    p.contour([367, 470, 374, 392, 410, 332, 460, 306, 512, 299, 564, 305, 614, 331, 650, 390, 657, 470], width: 3.4, dark: 0.45, passes: 2)
-    // light comes from the left
-    p.hatch([596, 330, 640, 370, 658, 460, 654, 570, 600, 600, 606, 520, 618, 440, 606, 380], angle: 2.1, gap: small ? 14 : 10, dark: 0.5)
+    // forehead
     if !small {
-        p.hatch([628, 370, 656, 440, 655, 570, 630, 590, 634, 470], angle: 1.0, gap: 10, dark: 0.45)
-        p.hatch([376, 400, 392, 440, 392, 540, 378, 560, 368, 480], angle: 2.1, gap: 12, dark: 0.3)
-        p.hatch([402, 520, 440, 506, 470, 530, 462, 562, 416, 566], angle: 2.3, gap: 15, dark: 0.22)
-        for (y, w) in [(344, 66), (366, 82), (389, 70)] as [(CGFloat, CGFloat)] {
-            p.contour([512 - w, y + 7, 512 - w / 2, y - 2, 512, y + 2, 512 + w / 2, y - 2, 512 + w, y + 7], width: 3.4, dark: 0.5, passes: 2)
+        for (y, a, b) in [(362, 470, 640), (383, 484, 634)] as [(CGFloat, CGFloat, CGFloat)] {
+            let m = (a + b) / 2 + 22
+            p.contour([a, y + 9, (a + m) / 2, y - 1, m, y + 2, (m + b) / 2, y - 3, b, y + 4], width: 3.3, dark: 0.5, passes: 2)
         }
-        p.contour([500, 404, 497, 420, 500, 436], width: 3.4, dark: 0.6, passes: 2)
-        p.contour([526, 404, 529, 420, 526, 436], width: 3.4, dark: 0.6, passes: 2)
+        p.contour([572, 402, 568, 418, 573, 434], width: 3.4, dark: 0.6, passes: 2)
+        p.contour([594, 400, 598, 416, 595, 430], width: 3.4, dark: 0.6, passes: 2)
+        // the near temple and cheek, away from the light
+        p.hatch([402, 400, 432, 390, 448, 450, 440, 520, 452, 590, 410, 560, 394, 480], angle: 2.1, gap: 10, dark: 0.5)
+        p.hatch([400, 420, 424, 430, 424, 520, 430, 570, 402, 540], angle: 1.0, gap: 11, dark: 0.4)
+        p.hatch([452, 520, 510, 512, 540, 540, 520, 590, 470, 596], angle: 2.25, gap: 12, dark: 0.32)
     }
-    // eyes: deep under the brow
-    for side in [-1, 1] as [CGFloat] {
-        func m(_ v: [CGFloat]) -> [CGFloat] { v.enumerated().map { $0.offset % 2 == 0 ? 512 + side * $0.element : $0.element } }
-        p.hatch(m([22, 446, 60, 432, 112, 440, 116, 466, 70, 462, 26, 480]), angle: down + side * 0.7, gap: small ? 9 : 7, width: 3.2, dark: side > 0 ? 0.7 : 0.5)
-        let hairs = small ? 9 : 26
-        for i in 0..<hairs {  // brows
-            let t = CGFloat(i) / CGFloat(hairs - 1), x = 20 + t * 102, y = 438 - sin(t * 2.7) * 17 + p.dice.around(5)
-            p.stroke(curve(pts(m([x - 8, y + 11, x + 8, y - 3, x + 27, y - 4 + t * 12]))), width: small ? 7 : 4, dark: side > 0 ? 0.78 : 0.62)
+
+    // eyes, deep under the brow: the near one full, the far one foreshortened
+    func eye(_ c: P, _ w: CGFloat, near: Bool) {
+        func q(_ v: [CGFloat]) -> [CGFloat] { v.enumerated().map { $0.offset % 2 == 0 ? c.x + $0.element * w : c.y + $0.element } }
+        p.hatch(q([-0.95, -14, -0.4, -44, 0.6, -46, 0.98, -20, 0.5, -20, -0.5, -12]), angle: near ? 2.3 : 1.0, gap: small ? 10 : 7, width: 3.2, dark: near ? 0.62 : 0.42)
+        let hairs = small ? 8 : near ? 25 : 16
+        for i in 0..<hairs {
+            let t = CGFloat(i) / CGFloat(hairs - 1), side: CGFloat = near ? -1 : 1  // hairs grow outwards from the nose
+            let x = c.x + side * w * (-1.14 + t * 2.3), y = c.y - 36 + pose.brow - sin(t * 2.7) * 19 + p.dice.around(5) + (near ? 0 : 2)
+            p.stroke(curve([P(x: x - side * 8, y: y + 10), P(x: x + side * w * 0.12, y: y - 4), P(x: x + side * w * 0.44, y: y - 4 + t * 13)]), width: small ? 7 : 4.2, dark: near ? 0.82 : 0.7)
         }
-        p.contour(m([32, 486, 52, 474, 76, 471, 98, 478, 112, 490]), width: small ? 8 : 6, dark: 0.95)
+        // the lids: the upper one comes down to meet the lower one, and a smile pushes the lower one up
+        let shut = 1 - pose.eyes, up = pose.smile * 6
+        let upper = zip([6, -8, -13, -5, 8] as [CGFloat], [8, 17, 20, 16, 9] as [CGFloat]).map { $0 + ($1 - $0) * shut }
+        p.contour(q([-0.92, upper[0], -0.46, upper[1], 0.1, upper[2], 0.6, upper[3], 0.94, upper[4]]), width: small ? 8 : 6, dark: 0.95)
         if !small {
-            p.contour(m([36, 486, 58, 497, 82, 497, 106, 487]), width: 3.6, dark: 0.7, passes: 2)
-            p.contour(m([36, 508, 62, 518, 92, 512]), width: 3, dark: 0.45, passes: 2)
-            p.contour(m([112, 482, 126, 490]), width: 3, dark: 0.45, passes: 2)
-            p.contour(m([113, 474, 129, 474]), width: 3, dark: 0.45, passes: 2)
+            p.contour(q([-0.84, 8, -0.3, 18 - up, 0.3, 19 - up, 0.88, 9]), width: 3.5, dark: 0.68, passes: 2)
+            p.contour(q([-0.88, -8, -0.4, -23, 0.2, -26, 0.8, -14]), width: 3.1, dark: 0.52, passes: 2)
+            p.contour(q([-0.8, 30 - up, -0.2, 38 - up, 0.6, 33 - up]), width: 3, dark: 0.42 + pose.smile * 0.2, passes: 2)
+            if near {
+                let far = pose.smile * 0.22  // crow's feet
+                p.contour(q([-1.0, 4, -1.34 - far, -4 - pose.smile * 4]), width: 3, dark: 0.42 + pose.smile * 0.2, passes: 2)
+                p.contour(q([-1.0, 11, -1.38 - far, 12]), width: 3, dark: 0.42 + pose.smile * 0.2, passes: 2)
+            }
         }
-        p.contour(m([36, 474, 56, 460, 80, 458, 104, 467, 116, 480]), width: small ? 3 : 3.2, dark: 0.55, passes: small ? 1 : 2)
-        let lid = CGMutablePath(); lid.addRect(CGRect(x: 300, y: 473, width: 424, height: 60))
+        let lid = CGMutablePath()  // the iris only shows between the lids
+        let above = curve(pts(q([-1.2, upper[0], -0.46, upper[1] + 2, 0.1, upper[2] + 2, 0.6, upper[3] + 2, 1.2, upper[4]])))
+        let below = curve(pts(q([1.2, 12, 0.3, 21 - up, -0.3, 20 - up, -1.2, 12])))
+        lid.addLines(between: (above + below).map(p.turned)); lid.closeSubpath()
         p.ctx.saveGState(); p.ctx.addPath(lid); p.ctx.clip()
-        let c = P(x: 512 + side * 70, y: 481)
         for k in 0..<(small ? 6 : 12) {
-            let r = (small ? 11 : 11) * (1 - CGFloat(k) / 14)
-            p.stroke((0...16).map { P(x: c.x + cos(CGFloat($0) / 16 * 6.4) * r, y: c.y + sin(CGFloat($0) / 16 * 6.4) * r) }, width: 3.4, dark: 0.8, wobble: 0.5, taper: false)
+            let r = 11.5 * (1 - CGFloat(k) / 14)
+            p.stroke((0...16).map { P(x: c.x + w * 0.2 + cos(CGFloat($0) / 16 * 6.4) * r * (near ? 0.95 : 0.78), y: c.y + 2 + sin(CGFloat($0) / 16 * 6.4) * r) },
+                     width: 3.3, dark: 0.82, wobble: 0.4, taper: false)
         }
         p.ctx.restoreGState()
     }
-    // nose
-    p.contour([534, 444, 535, 490, 544, 530, 556, 552, 548, 572, 530, 574], width: small ? 7 : 5, dark: 0.8)
-    p.hatch([534, 450, 536, 500, 556, 552, 548, 574, 514, 576, 520, 520], angle: 2.0, gap: small ? 11 : 8, dark: 0.5)
-    if !small {
-        p.contour([494, 574, 478, 570, 470, 556, 478, 540], width: 4, dark: 0.65, passes: 2)
-        p.contour([492, 574, 512, 582, 532, 574], width: 4.5, dark: 0.8, passes: 2)
-        p.contour([462, 548, 440, 572, 428, 594], width: 3.4, dark: 0.45, passes: 2)
-        p.contour([566, 548, 586, 572, 598, 594], width: 3.4, dark: 0.55, passes: 2)
-    }
+    eye(P(x: 504, y: 466), 46, near: true)
+    p.dice = Dice(s: 73)
+    eye(P(x: 632, y: 462), 29, near: false)
+    p.dice = Dice(s: 74); p.lift = 46
 
-    // the beard: long wavy strands that gather towards the tip
-    p.erase([366, 530, 384, 572, 430, 596, 480, 590, 512, 588, 544, 590, 594, 596, 640, 572, 658, 530, 676, 620, 662, 710, 634, 780, 584, 850, 512, 902, 440, 850, 390, 780, 362, 710, 348, 620])
-    let strands = small ? 24 : 330
+    // nose: its outline is on the far side, its near side is in shade
+    p.contour([600, 432, 602, 458, 612, 492, 628, 524, 638, 546, 634, 562, 616, 570], width: small ? 7 : 5.5, dark: 0.88)
+    p.hatch([574, 440, 600, 440, 612, 500, 630, 540, 606, 566, 570, 560, 566, 530, 578, 500], angle: 2.05, gap: small ? 11 : 8, dark: 0.45)
+    p.contour([586, 574, 566, 572, 556, 558, 562, 538, 574, 530], width: 4.6, dark: 0.75, passes: 2)
+    p.contour([578, 572, 592, 566, 604, 574, 618, 570], width: small ? 6 : 4.8, dark: 0.88, passes: 2)
+    if !small {
+        p.lift = 12
+        let k = pose.smile  // the cheeks
+        p.contour([552, 546, 532 - k * 9, 572 - k * 6, 518 - k * 17, 600 - k * 2], width: 3.5, dark: 0.5 + k * 0.25, passes: 2)
+        p.contour([642, 552, 652 + k * 3, 572 - k * 3, 655 + k * 3, 592], width: 3.2, dark: 0.45 + k * 0.2, passes: 2)
+        p.contour([436, 500 - k * 4, 462 - k * 2, 528 - k * 14, 474 + k * 12, 562 - k * 26], width: 3, dark: 0.32 + k * 0.2, passes: 2)
+    }
+    p.lift = 0; p.dice = Dice(s: 75)
+
+    // the beard: from the near ear across both cheeks, gathering towards a point under the chin
+    let root = curve(pts([386, 536, 420, 578, 476, 606, 536, 640, 590, 650, 630, 638, 654, 604]), steps: 8)
+    let end = curve(pts([392, 700, 430, 800, 494, 872, 556, 926, 596, 916, 640, 830, 676, 706]), steps: 8)
+    let strands = small ? 24 : 360
+    p.ball = 260
     for i in 0..<strands {
-        let u = small ? CGFloat(i) / CGFloat(strands - 1) * 2 - 1 : p.dice.around(1), edge = abs(u)
-        // rows from the cheeks down, so it's hair all the way and not one long curtain
-        let row = small ? 0 : p.dice.next()
-        let top: CGFloat = 646 - pow(edge, 1.6) * 122
-        let bottom: CGFloat = 900 - pow(edge, 1.7) * 176 + p.dice.around(14)
-        let y0 = top + (bottom - top) * row * 0.62, y1 = min(bottom, y0 + (small ? 400 : 110 + p.dice.next() * 90))
-        guard y1 - y0 > 34 else { continue }
-        func wide(_ y: CGFloat) -> CGFloat { let v = max(0, (y - 600) / 300); return 156 - 74 * v * v }
-        let lock = sin(u * 17 + 0.6), sway: CGFloat = 5 + p.dice.next() * 6
+        let u = small ? CGFloat(i) / CGFloat(strands - 1) : p.dice.next()
+        let a = along(root, u), b = along(end, u)
+        let from = small ? 0 : p.dice.next() * 0.68, to = min(1, from + (small ? 1 : 0.28 + p.dice.next() * 0.3))
+        let lock = sin(u * 25), sway: CGFloat = 4 + p.dice.next() * 6
         let line = (0...5).map { k -> P in
-            let y = y0 + (y1 - y0) * CGFloat(k) / 5
-            let wave: CGFloat = sin(y * 0.034 + lock * 1.6) * sway
-            return P(x: 512 + u * wide(y) + wave, y: y)
+            let t = from + (to - from) * CGFloat(k) / 5
+            let bulge: CGFloat = sin(t * .pi) * (u - 0.5) * 34
+            let wave: CGFloat = sin(t * 11 + lock * 1.5) * sway
+            return P(x: a.x + (b.x - a.x) * t + bulge + wave, y: a.y + (b.y - a.y) * t)
         }
-        let light: CGFloat = u > 0.1 ? 0.66 : 0.4
-        p.stroke(curve(line, steps: 8), width: small ? 5.5 : 3.6, dark: light + lock * 0.16 + (u > 0.6 ? 0.1 : 0))
+        p.stroke(curve(line, steps: 8), width: small ? 5.5 : 3.6, dark: 0.72 - u * 0.28 + lock * 0.16)
     }
     if !small {
-        p.hatch([590, 640, 660, 560, 670, 660, 640, 760, 590, 830, 560, 860, 580, 740], angle: 1.95, gap: 10, dark: 0.42)
-        for side in [-1, 1] as [CGFloat] {  // sideburns join the hair to the beard
-            for _ in 0..<26 {
-                let y = 446 + p.dice.next() * 90, x = 150 + p.dice.around(11)
-                p.stroke(curve([P(x: 512 + side * x, y: y), P(x: 512 + side * (x + 9), y: y + 34), P(x: 512 + side * (x + 1), y: y + 74)]), width: 3.6, dark: side > 0 ? 0.74 : 0.5)
-            }
+        p.hatch([392, 560, 450, 600, 500, 740, 540, 890, 480, 850, 410, 740], angle: 1.7, gap: 10, dark: 0.45)
+        for _ in 0..<40 {  // the sideburn joins hair and beard
+            let y = 432 + p.dice.next() * 112, x = 394 + p.dice.around(11)
+            p.stroke(curve([P(x: x, y: y), P(x: x - 6, y: y + 28), P(x: x + 3, y: y + 62)]), width: 3.4, dark: 0.68)
         }
     }
-    // mouth and moustache
-    p.erase([404, 640, 440, 594, 490, 580, 512, 588, 534, 580, 584, 594, 620, 640, 560, 634, 512, 622, 464, 634])
-    p.contour([474, 646, 494, 641, 512, 645, 530, 641, 550, 646], width: small ? 10 : 7.5, dark: 0.95)
-    if !small { p.hatch([484, 654, 540, 654, 530, 678, 494, 678], angle: 1.7, gap: 7, dark: 0.7) }
-    for side in [-1, 1] as [CGFloat] {
-        let n = small ? 5 : 30
-        for i in 0..<n {
-            let t = CGFloat(i) / CGFloat(n - 1)
-            let v = [4 + t * 6, 588 + t * 26, 40 + t * 8, 586 + t * 34 + p.dice.around(3), 84 - t * 14, 612 + t * 22, 124 - t * 40 + p.dice.around(10), 672 - t * 4 + p.dice.around(14)]
-            p.stroke(curve(pts(v.enumerated().map { $0.offset % 2 == 0 ? 512 + side * $0.element : $0.element })), width: small ? 5 : 2.8, dark: side > 0 ? 0.66 : 0.42)
+    // mouth, then the moustache
+    p.ball = 215
+    let m = pose.smile, wide = m * 13, corner = m * 17
+    p.lift = 14
+    p.erase([548 - wide, 616 - corner * 0.6, 590, 606, 646 + wide * 0.5, 612 - corner * 0.6, 640 + wide * 0.5, 640, 600, 650 + m * 4, 556 - wide, 642])
+    if pose.mouth > 0 {
+        let h = 8 + pose.mouth * 24, w = 25 + pose.mouth * 3, y = 630 + h * 0.75
+        let round = (0...10).flatMap { k -> [CGFloat] in let a = CGFloat(k) / 10 * 2 * .pi; return [600 + cos(a) * w, y + sin(a) * h] }
+        p.erase([600 - w - 8, y, 600, y - h - 8, 600 + w + 8, y, 600, y + h + 10])
+        p.contour(round, width: 6, dark: 0.92)
+        for angle in [0.5, 1.4, 2.3] as [CGFloat] { p.hatch(Array(round.dropLast(2)), angle: angle, gap: 5, width: 3.6, dark: 0.7) }
+        p.lift = 46
+        for y in [446, 460, 474] as [CGFloat] { p.contour([578, y + 4, 590, y - 3, 603, y + 2], width: 3.2, dark: 0.6, passes: 2) }  // the nose wrinkles
+        p.lift = 14
+    } else {
+    p.contour([554 - wide, 634 - corner, 576 - wide * 0.4, 626 + m * 5, 600, 629 + m * 8, 620 + wide * 0.2, 624 + m * 8, 640 + wide * 0.5, 631 - corner], width: small ? 9 : 6.6, dark: 0.95)
+    if !small {
+        p.contour([570, 640 + m * 5, 598, 646 + m * 6, 626, 638 + m * 5], width: 3.4, dark: 0.45, passes: 2)
+        p.hatch([574, 638 + m * 9, 626, 636 + m * 9, 618, 662 + m * 7, 586, 664 + m * 7], angle: 1.7, gap: 7, dark: 0.65)
+    }
+    }
+    p.dice = Dice(s: 76)
+    for i in 0..<(small ? 6 : 34) {
+        let t = CGFloat(i) / CGFloat(small ? 5 : 33)
+        p.stroke(curve([P(x: 600 - t * 4, y: 584 + t * 22), P(x: 572 - t * 6, y: 588 + t * 26), P(x: 540 + t * 6 - m * 9, y: 616 + t * 14 - m * 13), P(x: 506 + t * 24 - m * 16 + p.dice.around(9), y: 676 - t * 10 - m * 36 + p.dice.around(12))]),
+                 width: small ? 5 : 3, dark: 0.62 + p.dice.around(0.1))
+    }
+    for i in 0..<(small ? 4 : 22) {
+        let t = CGFloat(i) / CGFloat(small ? 3 : 21)
+        p.stroke(curve([P(x: 606 + t * 2, y: 584 + t * 20), P(x: 626 + t * 2, y: 588 + t * 22), P(x: 646 - t * 4 + m * 3, y: 612 + t * 12 - m * 11), P(x: 662 - t * 12 + m * 5 + p.dice.around(5), y: 660 - t * 8 - m * 30 + p.dice.around(10))]),
+                 width: small ? 5 : 2.9, dark: 0.48 + p.dice.around(0.1))
+    }
+    if pose.spray {
+        p.turn = 0; p.nod = 0; p.lift = 0
+        for (k, a) in [-0.42, -0.16, 0.1, 0.36, 0.62].enumerated() {
+            let from: CGFloat = k % 2 == 0 ? 168 : 150, to: CGFloat = k % 2 == 0 ? 262 : 226, o = P(x: 560, y: 610), a = CGFloat(a)
+            p.stroke(curve([P(x: o.x + cos(a) * from, y: o.y + sin(a) * from), P(x: o.x + cos(a) * to, y: o.y + sin(a) * to)]), width: 6, dark: 0.75)
+            let d = P(x: o.x + cos(a + 0.12) * (to + 14), y: o.y + sin(a + 0.12) * (to + 14))
+            p.stroke((0...10).map { P(x: d.x + cos(CGFloat($0) * 0.63) * 5, y: d.y + sin(CGFloat($0) * 0.63) * 5) }, width: 3.6, dark: 0.7, wobble: 0.3, taper: false)
         }
     }
 }
 
 /// The pencil layer on its own: strokes, broken up by the grain of the paper.
-func drawing(_ px: Int, tile: CGPath) -> CGImage? {
+func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose()) -> CGImage? {
     let small = px <= 32, cs = CGColorSpace(name: CGColorSpace.sRGB)!
     let size = max(px, small ? px * 4 : px)
     guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: cs,
                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
     let s = CGFloat(size) / 1024
     ctx.scaleBy(x: s, y: s); ctx.translateBy(x: 0, y: 1024); ctx.scaleBy(x: 1, y: -1)
-    ctx.addPath(tile); ctx.clip()
-    let zoom: CGFloat = small ? 1.24 : 1.06
-    ctx.translateBy(x: 512, y: small ? 540 : 520); ctx.scaleBy(x: zoom, y: zoom); ctx.translateBy(x: -512, y: -550)
-    portrait(Pencil(ctx, bold: small ? 2.3 : px <= 64 ? 1.45 : px <= 128 ? 1.2 : 1), small: small)
+    if let tile { ctx.addPath(tile); ctx.clip() }
+    let zoom: CGFloat = small ? 1.04 : tile == nil ? 0.9 : 0.87
+    ctx.translateBy(x: 512, y: 512); ctx.scaleBy(x: zoom, y: zoom); ctx.translateBy(x: small ? -478 : -482, y: small ? -432 : tile == nil ? -492 : -485)
+    portrait(Pencil(ctx, bold: small ? 2.3 : px <= 64 ? 1.45 : px <= 128 ? 1.2 : 1), small: small, pose: pose)
     if px >= 256, let d = ctx.data?.bindMemory(to: UInt8.self, capacity: size * size * 4) {
         var dice = Dice(s: 50)
         for i in 0..<(size * size) {
             let keep = 1 - pow(dice.next(), 2) * 0.62
             for c in 0..<4 { d[i * 4 + c] = UInt8(CGFloat(d[i * 4 + c]) * keep) }
         }
+    }
+    if tile == nil {  // on its own, the drawing fades out at the bottom, like an unfinished sketch
+        ctx.setBlendMode(.destinationIn)
+        let fade = CGGradient(colorsSpace: cs, colors: [rgb(0, 1), rgb(0, 1), rgb(0, 0)] as CFArray, locations: [0, 0.72, 1])!
+        ctx.drawLinearGradient(fade, start: CGPoint(x: 462, y: 150), end: CGPoint(x: 462, y: 975), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     }
     return ctx.makeImage()
 }
@@ -286,4 +439,22 @@ for (name, px) in [("16x16", 16), ("16x16@2x", 32), ("32x32", 32), ("32x32@2x", 
                    ("128x128@2x", 256), ("256x256", 256), ("256x256@2x", 512), ("512x512", 512), ("512x512@2x", 1024)] {
     try? draw(px)?.write(to: out.appendingPathComponent("icon_\(name).png"))
 }
-if CommandLine.arguments.count > 2 { try? draw(1024)?.write(to: URL(fileURLWithPath: CommandLine.arguments[2])) }
+if CommandLine.arguments.count > 2 {
+    let folder = URL(fileURLWithPath: CommandLine.arguments[2])
+    func save(_ name: String, _ px: Int, _ pose: Pose) {
+        let u = CGFloat(px) / 1024
+        guard let d = drawing(px, tile: nil, pose: pose)?.cropping(to: CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: (876 * u).rounded())) else { return }
+        try? NSBitmapImageRep(cgImage: d).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
+    }
+    var faces: [(String, Int, Pose)] = [("Portrait", 1100, Pose())]
+    for (e, eyes) in [0, 0.45, 1].enumerated() {
+        for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("Face-turn\(t)-eyes\(e)", 600, Pose(turn: turn, eyes: eyes))) }
+        for (m, smile) in [0.5, 1].enumerated() { faces.append(("Face-smile\(m + 1)-eyes\(e)", 600, Pose(eyes: eyes, smile: smile))) }
+    }
+    for (n, pose) in [
+        Pose(turn: -0.42, eyes: 0.45, nod: -0.03, mouth: 0.2, brow: -5), Pose(turn: -0.42, eyes: 0, nod: -0.08, mouth: 0.7, brow: -9),
+        Pose(turn: -0.42, eyes: 0, nod: -0.11, mouth: 1, brow: -12), Pose(turn: -0.42, eyes: 0, nod: 0.1, mouth: 0.5, brow: 9, hat: 1, askew: -0.14, spray: true),
+        Pose(turn: -0.42, eyes: 0, nod: 0.06, mouth: 0.1, brow: 6, hat: 0.4, askew: 0.1), Pose(turn: -0.42, eyes: 0.45, nod: 0.02, askew: 0.05),
+    ].enumerated() { faces.append(("Face-sneeze\(n + 1)", 600, pose)) }
+    DispatchQueue.concurrentPerform(iterations: faces.count) { save(faces[$0].0, faces[$0].1, faces[$0].2) }
+}

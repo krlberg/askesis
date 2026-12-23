@@ -57,6 +57,10 @@ def main():
     ok(refused(phone.make, ["x"], "", 60) and refused(phone.make, ["x"], "", 31 * 86400) and refused(phone.make, ["x"], "", float("nan")), "length limits hold")
     ok(phone.clean_sites("https://www.News.example.com/a?b, foo.org") == ["news.example.com", "foo.org"], "websites are tidied")
     ok(refused(phone.clean_sites, "not a site") and refused(phone.clean_sites, "a.b<c>.com"), "and nonsense is refused")
+    duo = {"id": "com.duolingo.DuolingoMobile", "name": " Duolingo\n"}
+    ok(phone.clean_apps([duo, duo]) == [{"id": duo["id"], "name": "Duolingo"}], "an app you typed is tidied, and counted once")
+    ok(refused(phone.clean_apps, [{"id": "no dots", "name": "X"}]) and refused(phone.clean_apps, [{"id": "a.b<c>", "name": "X"}])
+       and refused(phone.clean_apps, [{"id": "com.apple.Preferences", "name": "Settings"}]), "nonsense and the Settings app are refused")
     tl = core.tlock
     core.tlock = lambda *a, **k: (_ for _ in ()).throw(core.SocialLockError("could not reach drand"))
     ok("drand" in refused(phone.make, ["x"], "", 900) and not phone.records() and phone._link is None, "drand unreachable: no lock is made")
