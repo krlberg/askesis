@@ -165,11 +165,18 @@ def _lead(locks: List[dict]) -> Optional[dict]:
     return max(locks, key=lambda x: (x["until"] <= now, x["until"]), default=None)
 
 
+def _since(x: dict) -> float:
+    """When you started going without it. A lock that made an earlier one longer remembers that one's start (only to show it)."""
+    started = float(x.get("started") or time.time())
+    since = (macguard.read(locks_dir() / f"{x['id']}.json") or {}).get("since")
+    return min(started, float(since)) if isinstance(since, (int, float)) and not isinstance(since, bool) and since > 0 else started
+
+
 def _facts(x: dict) -> dict:
     """What the window needs to know about a lock."""
     seal, f = x.get("seal") or {}, locks_dir() / x["id"]
     puzzle = seal.get("puzzle")
-    return {"lock": x["id"], "until": x["until"], "method": seal.get("method", "timer"),
+    return {"lock": x["id"], "since": _since(x), "until": x["until"], "method": seal.get("method", "timer"),
             "progress": core.puzzle_progress(puzzle, f.with_suffix(".progress")) if puzzle else None,
             "solving": core.solver_running(f.with_suffix(".pid")) if puzzle and f.with_suffix(".pid").exists() else False,
             "puzzle": max(1, round(int(puzzle["T"]) / puzzle["rate"])) if puzzle else None}
@@ -270,6 +277,7 @@ def lock(profile_id: str, seconds: float, until: Optional[float] = None, method:
     if any(x["profile"] == profile_id and x["until"] >= end and (method == "timer" or "seal" in x) for x in _locks()):
         raise SocialLockError("It's already locked for longer than that.")
     rec = _record(p, end)
+    rec["since"] = min([_since(x) for x in _locks() if x["profile"] == profile_id], default=now)
     if not rec["sites"] and not rec["apps"] and not rec["music"] and rec["youtube"] == "open":
         raise SocialLockError("This profile doesn't block anything yet.")
     if method != "timer":

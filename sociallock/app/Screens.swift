@@ -157,10 +157,11 @@ struct HomeView: View {
 }
 
 /// The top of a tab: the man who taught it, with what that tab is about in his hands, its name, and one line about it.
-struct TabHeader: View {
+struct TabHeader<Beside: View>: View {
     let title: String
     let text: String
     var holding: Portrait.Item?
+    @ViewBuilder var beside: Beside
 
     var body: some View {
         HStack(alignment: .center, spacing: 18) {
@@ -172,10 +173,15 @@ struct TabHeader: View {
                     .lineLimit(2, reservesSpace: true)  // so the title stays put from tab to tab
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
+            beside
         }
-        .accessibilityElement(children: .combine)
     }
+}
+
+extension TabHeader where Beside == EmptyView {
+    init(title: String, text: String, holding: Portrait.Item? = nil) { self.init(title: title, text: text, holding: holding) {} }
 }
 
 /// One account: a small drawing, its name, one action (or a quiet "Until Mon, Dec 21"), and a ⋯ menu.

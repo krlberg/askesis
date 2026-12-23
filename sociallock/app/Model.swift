@@ -280,7 +280,10 @@ final class AppModel: ObservableObject {
         if started && !unlocked && !authFailed && !recovering { authenticate() }
     }
 
+    private var stopping = false
+
     func stop() {
+        stopping = true  // the engine ends with the app: that's no problem to report
         ticker?.invalidate()
         poller?.invalidate()
         bridge.stop()
@@ -390,7 +393,7 @@ final class AppModel: ObservableObject {
     /// Problems show as a standard alert. Successes speak through the controls themselves (a Copy button turns
     /// into "Copy Again", a row changes state), so nothing floats over the window.
     func show(_ text: String, bad: Bool = false, title: String = "Askesis Couldn't Finish") {
-        guard bad else { return }
+        guard bad, !stopping else { return }
         errorTitle = title
         errorText = text
         showingError = true
@@ -669,11 +672,12 @@ enum Words {
         return f.string(from: d)
     }
 
-    /// A round length: "45 minutes", "1 hour", "3 days".
+    /// A length in its two biggest parts: "45 minutes", "1 hour 30 minutes", "3 days".
     static func length(_ seconds: Double) -> String {
         func of(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
-        let m = max(1, Int((seconds / 60).rounded()))
-        return m < 60 ? of(m, "minute") : m < 1440 ? of(Int((Double(m) / 60).rounded()), "hour") : of(Int((Double(m) / 1440).rounded()), "day")
+        let m = max(1, Int((seconds / 60).rounded())), h = Int((Double(m) / 60).rounded())
+        func two(_ a: String, _ rest: Int, _ word: String) -> String { rest > 0 ? "\(a) \(of(rest, word))" : a }
+        return m < 60 ? of(m, "minute") : m < 1440 ? two(of(m / 60, "hour"), m % 60, "minute") : two(of(h / 24, "day"), h % 24, "hour")
     }
 
     static func when(_ d: Date, year: Bool = false) -> String { "\(date(d, year: year)) at \(time(d))" }

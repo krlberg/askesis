@@ -15,6 +15,7 @@ struct MacProfile: Codable, Identifiable, Hashable {
     var summary: String?
     var apps: [String]?
     // While it's locked:
+    var since: Double?
     var until: Double?
     var method: String?     // "timer", or sealed: "drand" (a date), "puzzle", "both"
     var lock: String?
@@ -178,7 +179,12 @@ struct MacView: View {
     var body: some View {
         Form {
             if let s = model.mac {
-                Section { TabHeader(title: "Mac", text: "Lock apps, websites and parts of YouTube until a time you choose.", holding: .laptop) }
+                let on = s.profiles.filter { $0.since != nil }.sorted { ($0.since ?? 0) < ($1.since ?? 0) }.prefix(2)
+                Section {
+                    TabHeader(title: "Mac", text: on.isEmpty ? "Lock apps, websites and parts of YouTube until a time you choose." : "", holding: .laptop) {
+                        HStack(spacing: 14) { ForEach(on) { TimeWithout(profile: $0, size: on.count == 1 ? 150 : 124) } }
+                    }
+                }
                 if !s.service || s.outdated { setup(s) } else if !model.macTrusted, s.profiles.contains(where: \.filters) { trust }
                 Section("Profiles") {
                     ForEach(s.profiles) { row($0, s) }
@@ -283,6 +289,45 @@ struct MacView: View {
             Divider()
             Button("Delete…") { deleting = p }
         }
+    }
+}
+
+/// How long you've been without what a profile blocks. The ring is full when the lock ends.
+struct TimeWithout: View {
+    let profile: MacProfile
+    let size: Double
+
+    var body: some View {
+        let since = Date(timeIntervalSince1970: profile.since ?? 0)
+        VStack(spacing: 6) {
+            TimelineView(.periodic(from: since, by: 1)) { t in
+                let gone = max(0, Int(t.date.timeIntervalSince(since))), days = gone / 86400
+                let clock = String(format: "%d:%02d:%02d", gone % 86400 / 3600, gone % 3600 / 60, gone % 60)
+                ZStack {
+                    PencilDial(fraction: fraction(t.date))
+                    VStack(spacing: 0) {
+                        if days > 0 {
+                            Text(days == 1 ? "1 day" : "\(days) days").font(.hand(size * 0.17))
+                            Text(clock).font(.text(size * 0.1)).monospacedDigit()
+                        } else {
+                            Text(clock).font(.hand(size * 0.19)).monospacedDigit()
+                        }
+                        Text("without it").font(.text(size * 0.087)).foregroundStyle(Ink.soft)
+                    }
+                    .foregroundStyle(Ink.dark).lineLimit(1).minimumScaleFactor(0.6).frame(width: size * 0.7)
+                }
+                .accessibilityElement()
+                .accessibilityLabel("\(Words.left(Double(gone))) without \(profile.name)")
+            }
+            .frame(width: size, height: size)
+            Text(profile.name).foregroundStyle(Ink.soft).lineLimit(1).frame(width: size).accessibilityHidden(true)
+        }
+    }
+
+    /// Of the time, or of the puzzle if only that opens it.
+    private func fraction(_ now: Date) -> Double {
+        guard profile.method != "puzzle", let from = profile.since, let to = profile.until, to > from else { return profile.progress ?? 0 }
+        return (now.timeIntervalSince1970 - from) / (to - from)
     }
 }
 
@@ -434,55 +479,60 @@ struct MacProfileSheet: View {
 struct MacLockSheet: View {
     @EnvironmentObject var model: AppModel
     let profile: MacProfile
-    @State private var minutes = 60
+    @State private var ends = "after"  // a time, or "on" a date
+    @State private var minutes = UserDefaults.standard.object(forKey: "macLockMinutes") as? Int ?? 60
     @State private var date = Date().addingTimeInterval(86400)
     @State var method = "timer"
-    @State private var ownPuzzle: Double?  // in steps; nil: as long as the lock
+    @State private var morePuzzle = 0.0  // steps on top of the lock's own length
     @State private var asking = false
 
-    private static let lengths: [(Int, String)] = [(15, "15 Minutes"), (30, "30 Minutes"), (60, "1 Hour"), (120, "2 Hours"), (240, "4 Hours"), (480, "8 Hours"),
-                                                   (1440, "1 Day"), (4320, "3 Days"), (10080, "1 Week"), (43200, "30 Days"), (129600, "90 Days"), (0, "Until a Date…")]
-    /// What would actually make the lock longer. A puzzle has a length, not a date.
-    private var choices: [(Int, String)] {
-        Self.lengths.filter { c in
-            if c.0 == 0 { return method != "puzzle" }
-            return profile.end.map { Date().addingTimeInterval(Double(c.0) * 60) > $0.addingTimeInterval(300) } ?? true
-        }
-    }
-    private var until: Date { minutes == 0 ? date : Date().addingTimeInterval(Double(minutes) * 60) }
-    private var length: Double { minutes == 0 ? max(300, date.timeIntervalSinceNow) : Double(minutes) * 60 }
+    private static let most = 90 * 1440
+    /// Where the time starts: now, or where the lock that's on would end.
+    private var from: Date { max(profile.end ?? .distantPast, Date()) }
+    private var longer: Bool { profile.end != nil }
+    private var byDate: Bool { ends == "on" && method != "puzzle" }  // a puzzle has a length, not a date
+    private var until: Date { byDate ? date : from.addingTimeInterval(Double(minutes) * 60) }
+    private var length: Double { max(60, until.timeIntervalSinceNow) }
 
     // The backup puzzle: as long as the lock until you make it longer, in steps that fit.
     private var step: Double { length < 3600 ? 900 : length < 86400 ? 3600 : 86400 }
-    private var least: Double { ceil(length / step - 0.01) }
-    private var puzzle: Binding<Double> {
-        Binding(get: { max(ownPuzzle ?? least, least) }, set: { ownPuzzle = $0 == least ? nil : $0 })
+    private func puzzle(_ more: Double) -> Double { more == 0 ? length : (floor(length / step) + more) * step }
+
+    private var problem: String? {
+        if !byDate, minutes < 5 { return "At least 5 minutes." }
+        return length > Double(Self.most) * 60 + 30 ? "90 days at most." : nil
     }
 
     var body: some View {
-        SheetForm(title: profile.end == nil ? "Lock \(profile.name)" : "Make It Longer", primary: "Lock…", primaryDisabled: model.busy, action: { asking = true }) {
+        SheetForm(title: longer ? "Make It Longer" : "Lock \(profile.name)", primary: "Lock…", primaryDisabled: model.busy || problem != nil, action: { asking = true }) {
             Section {
-                PencilPicker(title: "Lock For", selection: $minutes.animation(.smooth(duration: 0.2)), options: choices)
-                if minutes == 0 {
-                    PencilDate(title: "Until", date: $date, lowest: max(profile.end ?? .distantPast, Date().addingTimeInterval(300)))
+                if method != "puzzle" {
+                    PencilPicker(title: "Ends", selection: $ends.animation(.smooth(duration: 0.2)), options: [("after", "After a Time"), ("on", "On a Date")])
+                }
+                if byDate {
+                    PencilDate(title: "Until", date: $date, lowest: from.addingTimeInterval(300))
+                } else {
+                    PencilLength(title: longer ? "Add" : "Lock For", minutes: $minutes, most: Self.most, first: true)
                 }
                 PencilPicker(title: "Seal", selection: $method.animation(.smooth(duration: 0.2)),
                              options: [("timer", "None, Just a Timer"), ("drand", "By Date"), ("puzzle", "By a Puzzle"), ("both", "By Date, with Puzzle Backup")])
                 if method == "both" {
-                    PencilStepper(title: "Backup Puzzle", value: puzzle, range: least...(least * 20)) { Words.length($0 * step) }
+                    PencilStepper(title: "Backup Puzzle", value: $morePuzzle, range: 0...60) { Words.length(puzzle($0)) }
                 }
             } footer: {
-                Text(explanation)
+                if let problem { Text(problem).foregroundStyle(Ink.red) } else { Text(explanation) }
             }
         }
-        .onAppear(perform: fit)
-        .onChange(of: method) { _, _ in fit() }
-        .onChange(of: minutes) { _, _ in ownPuzzle = nil }
+        .onAppear { if longer { minutes = 60; date = from.addingTimeInterval(86400) } }
+        .onChange(of: minutes) { _, _ in morePuzzle = 0 }
+        .onChange(of: date) { _, _ in morePuzzle = 0 }
+        .onChange(of: ends) { _, _ in morePuzzle = 0 }
         .confirmationDialog(method == "puzzle" ? "Lock with a puzzle of \(Words.length(length))?" : "Lock until \(Words.when(until))?", isPresented: $asking) {
             Button("Lock") {
                 var how: [String: Any] = ["method": method]
-                if minutes == 0 { how["until"] = date.timeIntervalSince1970 } else { how["seconds"] = Double(minutes) * 60 }
-                if method == "both" { how["puzzle"] = max(puzzle.wrappedValue * step, length) }
+                if byDate || longer { how["until"] = until.timeIntervalSince1970 } else { how["seconds"] = Double(minutes) * 60 }
+                if method == "both" { how["puzzle"] = puzzle(morePuzzle) }
+                if !byDate, !longer { UserDefaults.standard.set(minutes, forKey: "macLockMinutes") }  // offered again next time
                 model.lockMac(profile, how)
             }
         } message: {
@@ -497,11 +547,5 @@ struct MacLockSheet: View {
         case "both": return "The key is published on that date, not before. The puzzle is a way in if the date service ever stops."
         default: return "Counts down and ends by itself."
         }
-    }
-
-    /// Keeps the chosen length one that's on the list.
-    private func fit() {
-        if !choices.contains(where: { $0.0 == minutes }) { minutes = choices.first?.0 ?? 60 }
-        if let e = profile.end, date < e { date = e.addingTimeInterval(86400) }
     }
 }

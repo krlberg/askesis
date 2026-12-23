@@ -196,12 +196,11 @@ struct NewPhoneLockSheet: View {
     @State private var asking = false
     @State private var making = false
 
-    static let lengths: [(Int, String)] = [(15, "15 Minutes"), (60, "1 Hour"), (180, "3 Hours"), (480, "8 Hours"), (1440, "1 Day"),
-                                           (4320, "3 Days"), (10080, "1 Week"), (20160, "2 Weeks"), (43200, "30 Days")]
+    static let limits = 10...43200  // minutes, see phone.py
 
     var body: some View {
         SheetForm(title: "New iPhone Lock", primary: making ? "Preparing…" : "Continue",
-                  primaryDisabled: making || (picked.isEmpty && word.isEmpty),
+                  primaryDisabled: making || (picked.isEmpty && word.isEmpty) || !Self.limits.contains(minutes),
                   action: { if word.isEmpty { asking = true } else { add() } }) {
             Section("Apps and Websites") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading, spacing: 10) {
@@ -240,10 +239,12 @@ struct NewPhoneLockSheet: View {
                     Text("Hide the App Store")
                     Text("No new apps can be installed while it's locked.")
                 }
-                PencilPicker(title: "Lock For", selection: $minutes, options: Self.lengths)
+                PencilLength(title: "Lock For", minutes: $minutes, most: Self.limits.upperBound)
+            } footer: {
+                if !Self.limits.contains(minutes) { Text("Between 10 minutes and 30 days.").foregroundStyle(Ink.red) }
             }
         }
-        .confirmationDialog("Lock for \(Self.lengths.first { $0.0 == minutes }?.1.lowercased() ?? "")?", isPresented: $asking) {
+        .confirmationDialog("Lock for \(Words.length(Double(minutes) * 60))?", isPresented: $asking) {
             Button("Make the Lock") { make() }
         } message: {
             Text("Once it's installed on the iPhone, you can't end it early.")

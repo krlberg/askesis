@@ -117,6 +117,10 @@ def main():
         run = subprocess.Popen([str(app / "MacOS/test")])
         ok(soon(lambda: run.poll() is not None, 5), "and closed again when it's reopened")
         ok("already locked" in refused(mac.lock, mine["id"], 400), "a shorter lock is refused")
+        first = row["since"]
+        time.sleep(1.5)
+        row = next(p for p in mac.lock(mine["id"], 0, until=row["until"] + 420)["profiles"] if p["id"] == mine["id"])
+        ok(abs(row["until"] - t - 1320) < 5 and abs(row["since"] - first) < 0.5 and abs(first - t) < 5, "made 7 minutes longer, and the time without it counts on from the start")
         ok("locked" in refused(mac.save_profile, dict(mine, name="Softer")) and "locked" in refused(mac.delete_profile, mine["id"]), "a locked profile can't be changed or deleted")
         for f in mac.locks_dir().glob("*.json"):
             f.write_text(json.dumps(dict(json.loads(f.read_text()), until=time.time() + 1, sites=["other.org"])))

@@ -669,6 +669,87 @@ struct PencilStepper: View {
     }
 }
 
+/// A length of time in days, hours and minutes, each to type in yourself. − and + (or the arrow keys) change the part you're in.
+struct PencilLength: View {
+    let title: String
+    @Binding var minutes: Int
+    let most: Int
+    var first = false  // the first thing to fill in on its sheet: start on the hours
+
+    private enum Part: Int, CaseIterable {
+        case days = 1440, hours = 60, minutes = 1
+        func word(_ n: Int) -> String { self == .days ? (n == 1 ? "day" : "days") : self == .hours ? (n == 1 ? "hour" : "hours") : "min" }
+    }
+    @FocusState private var part: Part?
+    @State private var last = Part.minutes
+    @State private var numbers: [Part: Int] = [:]  // as typed: "90" minutes stays 90 until you leave the field
+    @State private var typing: (part: Part, text: String)?
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack(spacing: 12) {
+                ForEach(Part.allCases, id: \.self) { field($0) }
+                HStack(spacing: 6) {
+                    Button { step(-1) } label: { MarkView(mark: .minus, size: 13) }.disabled(minutes <= 0).accessibilityLabel("Shorter")
+                    Button { step(1) } label: { MarkView(mark: .plus, size: 13) }.disabled(minutes >= most).accessibilityLabel("Longer")
+                }
+                .buttonStyle(.bare)
+                .buttonRepeatBehavior(.enabled)
+            }
+        }
+        .onAppear { split() }
+        .task { if first { part = .hours } }
+        .onChange(of: minutes) { _, m in if m != sum { split() } }
+        .onChange(of: part) { _, now in
+            split()
+            guard let now else { return }
+            last = now
+            Task {  // what you type replaces the number, wherever you clicked in it
+                repeat { try? await Task.sleep(for: .milliseconds(30)) } while NSEvent.pressedMouseButtons != 0
+                try? await Task.sleep(for: .milliseconds(40))  // the click itself puts the cursor somewhere first
+                if part == now { NSApp.windows.lazy.compactMap { $0.firstResponder as? NSTextView }.first(where: \.isFieldEditor)?.selectAll(nil) }
+            }
+        }
+    }
+
+    private func field(_ p: Part) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            TextField(p.word(2), text: Binding(get: { typing?.part == p ? typing!.text : String(numbers[p] ?? 0) }, set: { type($0, p) }))
+                .labelsHidden().textFieldStyle(.plain).font(.text(15)).multilineTextAlignment(.center)
+                .focused($part, equals: p)
+                .onKeyPress(.upArrow) { step(1); return .handled }
+                .onKeyPress(.downArrow) { step(-1); return .handled }
+                .frame(width: 32).padding(.vertical, 4)
+                .background(alignment: .bottom) { Rule(width: part == p ? 2 : 1.1, seed: UInt64(p.rawValue)).fill(Ink.lead).frame(height: 4) }
+                .accessibilityLabel("\(title), \(p.word(2))")
+            Text(p.word(numbers[p] ?? 0)).foregroundStyle(Ink.soft).onTapGesture { part = p }.accessibilityHidden(true)
+        }
+    }
+
+    private var sum: Int { numbers.reduce(0) { $0 + $1.key.rawValue * $1.value } }
+
+    private func split() {
+        numbers = [.days: minutes / 1440, .hours: minutes % 1440 / 60, .minutes: minutes % 60]
+        typing = nil
+    }
+
+    private func type(_ text: String, _ p: Part) {
+        let digits = String(text.filter(\.isASCII).filter(\.isNumber).prefix(4))
+        guard part == p, digits != String(numbers[p] ?? 0) || typing != nil else { return }
+        typing = (p, digits)
+        numbers[p] = Int(digits) ?? 0
+        minutes = sum
+    }
+
+    /// One day, one hour, or to the next five minutes.
+    private func step(_ way: Int) {
+        let p = part ?? last
+        let next = p != .minutes ? minutes + way * p.rawValue : way > 0 ? (minutes / 5 + 1) * 5 : (minutes + 4) / 5 * 5 - 5
+        minutes = min(most, max(0, next))
+        split()
+    }
+}
+
 /// A date and time: written out, with a little calendar to circle the day in.
 struct PencilDate: View {
     let title: String
@@ -786,6 +867,54 @@ struct PencilBar: View {
         .frame(width: 64, height: 13)
         .accessibilityElement()
         .accessibilityLabel("\(Int(fraction * 100)) percent")
+    }
+}
+
+/// A round timer: a pencil ring that fills up with highlighter, with room for the time in the middle.
+struct PencilDial: View {
+    let fraction: Double
+    private let band = 11.0
+
+    var body: some View {
+        ZStack {
+            Ring(inset: 2 + band / 2, part: min(1, max(0.012, fraction)), width: band - 1).fill(Ink.highlighter)
+            Ring(inset: 2, width: 1.7, seed: 3).fill(Ink.lead)
+            Ring(inset: 2 + band, width: 1.2, seed: 8).fill(Ink.lead)
+            Ticks(inset: 2, long: band).fill(Ink.lead)
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Around once (or part of the way), clockwise from the top.
+    private struct Ring: Shape {
+        let inset: Double
+        var part = 1.0
+        let width: Double
+        var seed: UInt64 = 1
+        func path(in r: CGRect) -> Path { Sketchbook.page("ring", r, [inset, width, (part * 2000).rounded()], seed) { draw(r) } }
+        private func draw(_ r: CGRect) -> Path {
+            let q = min(r.width, r.height) / 2 - inset, whole = part >= 1 && width < 5, turn = (whole ? 1.03 : part) * 2 * .pi  // a drawn circle overlaps itself a bit
+            let n = max(3, Int(turn * q / 5))
+            return Stroke.ribbon((0...n).map { let a = Double($0) / Double(n) * turn - .pi / 2; return CGPoint(x: r.midX + cos(a) * q, y: r.midY + sin(a) * q) },
+                                 width: width, seed: seed, wobble: width < 5 ? 0.9 : 0.4, taper: whole)
+        }
+    }
+
+    /// The twelve marks of a clock.
+    private struct Ticks: Shape {
+        let inset: Double, long: Double
+        func path(in r: CGRect) -> Path {
+            Sketchbook.page("ticks", r, [inset, long], 1) {
+                var p = Path()
+                let q = min(r.width, r.height) / 2 - inset
+                for k in 0..<12 {
+                    let a = Double(k) / 12 * 2 * .pi, l = k % 3 == 0 ? long : long * 0.45
+                    p.addPath(Stroke.ribbon(Stroke.line(CGPoint(x: r.midX + sin(a) * q, y: r.midY - cos(a) * q), CGPoint(x: r.midX + sin(a) * (q - l), y: r.midY - cos(a) * (q - l)), every: 3),
+                                            width: k % 3 == 0 ? 1.5 : 1.1, seed: UInt64(k + 20), wobble: 0.4))
+                }
+                return p
+            }
+        }
     }
 }
 
