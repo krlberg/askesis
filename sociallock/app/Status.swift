@@ -74,13 +74,15 @@ struct AccountInfo: Decodable, Hashable {
 
 /// "2026-12-14T09:30:00" in local time (what the engine writes).
 func parseLocalISO(_ s: String) -> Date? {
-    guard !s.isEmpty else { return nil }
+    s.isEmpty ? nil : localISO.date(from: s)
+}
+private let localISO: DateFormatter = {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
     f.timeZone = .current
     f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-    return f.date(from: s)
-}
+    return f
+}()
 
 struct CopyInfo: Decodable, Hashable, Identifiable {
     var path: String
@@ -140,7 +142,7 @@ struct VaultInfo: Decodable, Hashable {
     }
 }
 
-struct AppStatus: Decodable {
+struct AppStatus: Decodable, Equatable {
     var main = VaultInfo()
     var backup: VaultInfo?
     var others: [String: VaultInfo] = [:]  // the backup vault and accounts' own vaults, by name
@@ -164,7 +166,7 @@ struct AppStatus: Decodable {
 }
 
 /// How saved (not sealed) passwords are protected: "none" until it's set up, then "locked" or "unlocked".
-struct Protection: Decodable {
+struct Protection: Decodable, Equatable {
     var state = "none"
     var readableLeft = 0          // readable password files still around
     var unchecked: [String] = []  // places macOS won't let Askesis look in
@@ -209,11 +211,12 @@ func copyPlace(_ path: String) -> String {
 /// What the engine found when it opened every saved password in one place.
 struct PasswordPlace: Decodable, Identifiable {
     var path: String; var good: Int; var total: Int; var key: Bool; var readable: Int
-    var files: Int?; var uploaded: Int?
+    var files: Int?; var uploaded: Int?; var waiting: Int?
     var id: String { path }
     var name: String { path.hasSuffix("/saved") && !path.contains("Mobile Documents") ? "This Mac" : copyPlace(path) }
     var complete: Bool { good == total && (key || total == 0) && readable == 0 }
     var words: String {
+        if let waiting, waiting > 0, good < total { return "Coming from iCloud" }
         if !key && total > 0 { return "Key File Missing" }
         if readable > 0 { return "\(readable) Readable" }
         guard let files, let uploaded else { return "\(good) of \(total)" }

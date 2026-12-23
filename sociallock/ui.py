@@ -14,6 +14,7 @@ Safety
 from __future__ import annotations
 
 import json
+import queue
 import os
 import subprocess
 import sys
@@ -174,6 +175,7 @@ def status(st: State) -> dict:
                 if a in s["accounts"] and s["accounts"][a].get("vault") == own.name:
                     meta = {k: s["accounts"][a][k] for k in core.META_FIELDS if k in s["accounts"][a]}
                     s["accounts"][a] = dict(info, **meta, login=s["accounts"][a]["login"] or info["login"],
+                                            site=s["accounts"][a]["site"] or info["site"],
                                             unlock_ts=os_["unlock_ts"], unlock_at=os_["unlock_at"],
                                             method=os_["method"], puzzle_progress=os_["puzzle_progress"],
                                             is_open=os_["open"], solving=os_["solving"],
@@ -251,6 +253,10 @@ def api(st: State, path: str, body: dict):
             device = json.loads(device_file().read_text())
         except (OSError, ValueError):
             device = None
+        if isinstance(device, dict) and not body.get("all"):  # the everyday case: this Mac has all it takes
+            own = plain.own_header(str(device.get("vault_id")))
+            if own:
+                return {"state": "locked", "headers": own, "device": device}
         return {"state": plain.state(), "headers": plain.headers(), "device": device}
     if path == "device-key":  # this Mac's wrapped key; only its Secure Enclave can use it
         core.write_atomic(device_file(), json.dumps(body["device"]).encode())
@@ -460,7 +466,7 @@ def api(st: State, path: str, body: dict):
         verified = len(v.mirror())
         return dict(status(st), verified=verified)
     if path == "account":  # non-secret facts: login, mailbox or social, which mailbox it uses
-        fields = {k: body[k] for k in ("login", "role", "mailbox", "provider", "label", "stage") if k in body}
+        fields = {k: body[k] for k in ("login", "site", "role", "mailbox", "provider", "label", "stage") if k in body}
         v.set_meta(body.get("account", ""), **fields)
         v.mirror()  # the copies carry the account list too
         return status(st)
@@ -598,6 +604,10 @@ def api(st: State, path: str, body: dict):
     raise KeyError(path)
 
 
+# What's answered before the copies have been looked at: only looking, and unlocking.
+ANYTIME = {"key-files", "status", "unlock", "lock", "clear", "copy", "reveal", "discard", "check-passwords", "mac", "phone", "phone-password"}
+
+
 def restore_missing(st: State) -> list:
     """A vault that's missing on this Mac but exists in a copy (Documents, iCloud, a backup folder) is copied
     back, so nothing is ever recreated over it. Covers the main vault, the backup vault and accounts' own vaults."""
@@ -626,25 +636,73 @@ def run_bridge(vault: Vault, wait: float = 180) -> None:
     out = os.fdopen(os.dup(1), "w", buffering=1)
     sys.stdout = sys.stderr  # nothing else may write into the reply channel
     st = State(vault, wait)
-    try:
-        core.consolidate()  # one Askesis folder in each place, not one per vault
-    except Exception:
-        pass
-    restore_missing(st)
-    for x in list(st.vaults.values()) + own_vaults(st):  # bring every copy up to date when the app starts
-        if x.exists:
+    lines: queue.Queue = queue.Queue()
+
+    def listen() -> None:
+        for line in sys.stdin:
+            lines.put(line)
+        lines.put(None)
+
+    def fetch() -> None:
+        core.fetch_wanted()
+        lines.put("fetched")
+
+    def catch_up(again: bool = False):
+        """Brings every copy up to date after the app starts, in small steps between requests."""
+        if not again:
             try:
-                x.mirror()
+                core.consolidate()  # one Askesis folder in each place, not one per vault
             except Exception:
                 pass
+            yield
+            restore_missing(st)
+            yield
+        for x in list(st.vaults.values()) + own_vaults(st):
+            if x.exists:
+                try:
+                    x.mirror(fetch=False)
+                except Exception:
+                    pass
+            yield
+        if again and plain.state() == "unlocked":
+            plain.finish()
+
+    chores = catch_up()
+    if not vault.exists:  # a new Mac: what's in Documents or iCloud comes first
+        for _ in chores:
+            pass
+    threading.Thread(target=listen, daemon=True).start()
+    fetches, tidied = 0, False
     try:
-        for line in sys.stdin:
+        while True:
+            try:
+                line = lines.get(timeout=0.25 if chores else None)
+            except queue.Empty:
+                if next(chores, "done") == "done":
+                    chores = None
+                    core.save_memory()
+                    if core.wanted and fetches < 3:  # (more than once: a file can be known about only after another)
+                        fetches += 1
+                        threading.Thread(target=fetch, daemon=True).start()
+                continue
+            if line is None:
+                break
+            if line == "fetched":
+                chores = catch_up(again=True)
+                continue
             if not line.strip():
                 continue
             rid = None
             try:
                 req = json.loads(line)
                 rid = req.get("id")
+                if chores and not tidied and req.get("path") != "key-files":
+                    tidied = True
+                    next(chores, None)
+                if chores and req.get("path") not in ANYTIME:  # anything that changes something needs the copies first
+                    for _ in chores:
+                        pass
+                    chores = None
                 reply = {"id": rid, "ok": True, "data": api(st, str(req.get("path", "")), req.get("body") or {})}
             except KeyError:
                 reply = {"id": rid, "ok": False, "error": "Unknown action."}
@@ -658,6 +716,7 @@ def run_bridge(vault: Vault, wait: float = 180) -> None:
                 text = json.dumps({"id": rid, "ok": False, "error": "A file couldn't be read properly."})
             out.write(text + "\n")
             out.flush()
+            core.save_memory()
     finally:
         phone.stop_link()
         plain.lock()

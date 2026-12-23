@@ -10,6 +10,7 @@ struct Platform {
     let vault: String
     let passwordWhere: String
     let site: String
+    var look: String?  // drawn like this one: a second account on a site that has a drawing
 
     static let socialOrder = ["discord", "instagram", "linkedin", "tiktok", "reddit", "x"]
     static let order = socialOrder + ["proton"]
@@ -46,25 +47,46 @@ struct Platform {
     static func forAccount(_ key: String, _ info: AccountInfo?) -> Platform {
         if let p = info?.provider, let known = all[p] { return known }
         if info?.role == "mailbox", all[key] == nil { return all["mail"]! }
-        let base = of(key)
-        if all[key] == nil, let label = info?.label, !label.isEmpty { return base.relabeled(label) }
-        return base
+        let base = of(key), site = info?.site ?? ""
+        let label = info?.label ?? ""
+        if label.isEmpty && (site.isEmpty || site == base.site) { return base }
+        return base.named(label.isEmpty ? base.label : label, site: site)
     }
 
-    /// The same site under a name you typed (e.g. "Snapchat").
-    func relabeled(_ name: String) -> Platform {
-        Platform(key: key, label: name, monogram: String(name.prefix(1)).uppercased(), mailbox: mailbox, vault: vault,
-                 passwordWhere: passwordWhere, site: site)
+    /// The same one under the name and address you gave it.
+    func named(_ name: String, site address: String) -> Platform {
+        let known = Self.all.values.first { !$0.site.isEmpty && $0.site == address }
+        return Platform(key: key, label: name, monogram: String(name.prefix(1)).uppercased(), mailbox: mailbox, vault: vault,
+                        passwordWhere: known?.passwordWhere ?? passwordWhere, site: address.isEmpty ? site : address, look: known?.key)
     }
 
-    /// "Snapchat" -> "snapchat", "Blue Sky!" -> "blue-sky": the short name the vault files use.
-    static func keyFor(_ name: String) -> String {
-        let lowered = name.lowercased().map { ($0.isLetter && $0.isASCII) || $0.isNumber ? $0 : "-" }
-        let collapsed = String(lowered).split(separator: "-").joined(separator: "-")
-        return String(collapsed.prefix(30))
+    /// "https://www.Forum.example.com/login?x=1" -> "forum.example.com". Empty if it isn't an address.
+    static func host(_ typed: String) -> String {
+        let t = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !t.isEmpty, let h = URLComponents(string: t.contains("://") ? t : "https://" + t)?.host, h.contains("."), h.count <= 200,
+              !h.hasPrefix("."), !h.hasSuffix(".") else { return "" }
+        return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
     }
 
-    static let suggestions = ["Snapchat", "Facebook", "YouTube", "Threads", "Bluesky", "Twitch", "Pinterest", "Tumblr"]
+    /// "forum.example.co.uk" -> "Forum", "linear.app" -> "Linear": a first guess at a name.
+    static func nameFor(_ host: String) -> String {
+        let first = host.split(separator: ".").first.map(String.init) ?? ""
+        return first.prefix(1).uppercased() + first.dropFirst()
+    }
+
+    var url: URL? { site.isEmpty ? nil : URL(string: "https://" + site) }
+
+    /// "Snapchat" -> "snapchat", "Blue Sky!" -> "blue-sky", "Привет" -> "privet": the short name the vault files use.
+    static func keyFor(_ name: String) -> String? {
+        let latin = (name.applyingTransform(.toLatin, reverse: false) ?? name).folding(options: .diacriticInsensitive, locale: nil).lowercased()
+        let parts = String(latin.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" }).split(separator: "-")
+        let key = parts.joined(separator: "-").replacingOccurrences(of: "-archived-", with: "-archive-")  // (that word marks old vaults)
+        let short = String(key.prefix(28)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return short.isEmpty ? nil : short
+    }
+
+    static let suggestions = [("Snapchat", "snapchat.com"), ("Facebook", "facebook.com"), ("YouTube", "youtube.com"), ("Threads", "threads.net"),
+                              ("Bluesky", "bsky.app"), ("Twitch", "twitch.tv"), ("Pinterest", "pinterest.com"), ("Netflix", "netflix.com")]
 
     static func isMailbox(_ key: String, _ info: AccountInfo?) -> Bool {
         if let r = info?.role { return r == "mailbox" }
@@ -74,6 +96,6 @@ struct Platform {
     static func of(_ key: String) -> Platform {
         all[key] ?? Platform(key: key, label: key.prefix(1).uppercased() + key.dropFirst(),
                              monogram: String(key.prefix(1)).uppercased(), mailbox: false, vault: "social",
-                             passwordWhere: "the account's change-password page", site: "")
+                             passwordWhere: "usually Settings → Security → Password", site: "")
     }
 }

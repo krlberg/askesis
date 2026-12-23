@@ -25,7 +25,7 @@ struct PlatformTile: View {
 
 extension Platform {
     var mark: Mark? {
-        switch key {
+        switch look ?? key {
         case "proton", "tuta", "gmail", "outlook": return .envelope
         case "icloud": return .cloud
         case "mail": return .at
@@ -40,7 +40,7 @@ extension Platform {
     }
     /// The coloured pencil its drawing is shaded with.
     var pencil: UInt32 {
-        switch key {
+        switch look ?? key {
         case "proton": return 0x8B6FD6
         case "tuta", "gmail": return 0xD0574B
         case "outlook", "linkedin": return 0x3F78BD
@@ -51,8 +51,9 @@ extension Platform {
         case "reddit": return 0xE8732F
         case "x": return 0x8E8E94
         case "snapchat": return 0xF0C62B
-        default: return 0xE0A63A
+        default: return Self.pencils[Int(key.utf8.reduce(UInt32(7)) { $0 &* 31 &+ UInt32($1) }) % Self.pencils.count]
         }
     }
+    private static let pencils: [UInt32] = [0xE0A63A, 0x5AA9D6, 0xD9598F, 0x35AFAA, 0x8B6FD6, 0xE8732F]
     var letter: String { String(label.prefix(1)).uppercased() }
 }

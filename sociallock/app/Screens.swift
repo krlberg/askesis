@@ -46,7 +46,9 @@ struct RootView: View {
         .sheet(item: Binding(get: { model.savingNote.map { RelockTarget(vault: $0) } },
                              set: { model.savingNote = $0?.vault })) { SaveNoteSheet(account: $0.vault).environmentObject(model) }
         .sheet(isPresented: $model.addingMailbox) { AddMailboxSheet().environmentObject(model) }
-        .sheet(isPresented: $model.addingAccount) { AddAccountSheet().environmentObject(model) }
+        .sheet(isPresented: $model.addingAccount) { WebsiteSheet().environmentObject(model) }
+        .sheet(item: Binding(get: { model.editingAccount.map { RelockTarget(vault: $0) } },
+                             set: { model.editingAccount = $0?.vault })) { WebsiteSheet(editing: $0.vault).environmentObject(model) }
         .sheet(item: $model.protecting) { ProtectSheet(renewing: $0.renewing).environmentObject(model) }
         .sheet(isPresented: $model.merging) { RecoverySheet(merging: true).environmentObject(model) }
         .sheet(isPresented: $model.recovering) { RecoverySheet().environmentObject(model) }
@@ -80,11 +82,11 @@ struct TopBar: View {
         .overlay(alignment: .trailing) {
             if passwords {
                 Menu {
+                    Button("Add Website…") { model.addingAccount = true }
                     Button("Add Mailbox…") { model.addingMailbox = true }
-                    Button("Add Account…") { model.addingAccount = true }
                 } label: { MarkView(mark: .plus, size: 18) }
                 .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.bare).fixedSize()
-                .help("Add a mailbox or an account").accessibilityLabel("Add")
+                .help("Add a website or a mailbox").accessibilityLabel("Add")
                 .padding(.trailing, 26)
             }
         }
@@ -144,8 +146,17 @@ struct HomeView: View {
             }
             Section {
                 ForEach(v.socialKeys, id: \.self) { key in AccountRow(key: key) }
+                Button { model.addingAccount = true } label: {
+                    HStack(spacing: 13) {
+                        MarkView(mark: .plus, size: 19).frame(width: 27)
+                        Text("Add a Website…").font(.text(16.5))
+                        Spacer()
+                    }
+                    .foregroundStyle(Ink.soft).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             } header: {
-                Text("Social Media")
+                Text("Websites")
             } footer: {
                 if !v.pendingRelock.isEmpty {
                     Text("Still to lock again with a new password: \(Words.list(v.pendingRelock.map { v.platform($0).label })).")
@@ -335,6 +346,8 @@ struct RowMenu: View {
             } else if state != .todo {
                 Button(mailbox ? "New Password…" : "Lock Again with a New Password…") { model.startLock(key) }
             }
+            if !mailbox, vname != "backup" { Button("Edit…") { model.editingAccount = key } }
+            if let url = p.url { Button("Open \(p.site)") { NSWorkspace.shared.open(url) } }
             if !mailbox {
                 Menu("Uses Mailbox") {
                     ForEach(list.mailboxKeys, id: \.self) { m in
@@ -730,32 +743,54 @@ struct AddMailboxSheet: View {
     }
 }
 
-struct AddAccountSheet: View {
+/// Any website, under your own name for it: to add one, or to change one that's on the list.
+struct WebsiteSheet: View {
     @EnvironmentObject var model: AppModel
+    var editing: String?
+    @State private var site = ""
     @State private var name = ""
     @State private var login = ""
+    @State private var guessed = ""  // the name that came from the address; yours is never replaced
+
+    private var ready: Bool {
+        !name.trimmingCharacters(in: .whitespaces).isEmpty && (site.trimmingCharacters(in: .whitespaces).isEmpty || !Platform.host(site).isEmpty)
+    }
 
     var body: some View {
-        let taken = Set(model.main.socialKeys)
-        SheetForm(title: "Add an Account", primary: "Add Account", primaryDisabled: model.busy || Platform.keyFor(name).isEmpty,
-                  action: {
-                      model.addAccount(name: name.trimmingCharacters(in: .whitespaces), login: login.trimmingCharacters(in: .whitespaces),
-                                       mailbox: model.main.mailboxKeys.first ?? "")
+        SheetForm(title: editing == nil ? "Add a Website" : "Edit \(model.main.platform(editing!).label)",
+                  platform: editing.map { model.main.platform($0) }, primary: editing == nil ? "Add" : "Save",
+                  primaryDisabled: model.busy || !ready, action: {
+                      let n = String(name.trimmingCharacters(in: .whitespaces).prefix(60)), l = login.trimmingCharacters(in: .whitespaces)
+                      if let editing { model.editAccount(editing, name: n, site: site, login: l) } else { model.addAccount(name: n, site: site, login: l) }
                   }) {
             Section {
                 HStack {
-                    PencilField(title: "Name", text: $name, prompt: "Snapchat")
-                    Menu("Suggestions") {
-                        ForEach(Platform.suggestions.filter { !taken.contains(Platform.keyFor($0)) }, id: \.self) { s in
-                            Button(s) { name = s }
+                    PencilField(title: "Website", text: $site, prompt: "forum.example.com")
+                    if editing == nil {
+                        Menu("Suggestions") {
+                            ForEach(Platform.suggestions.filter { s in !model.main.socialKeys.contains { model.main.platform($0).label == s.0 } }, id: \.0) { s in
+                                Button(s.0) { name = s.0; guessed = s.0; site = s.1 }
+                            }
                         }
+                        .menuStyle(.button).menuIndicator(.hidden).controlSize(.small).fixedSize()
                     }
-                    .menuStyle(.button).menuIndicator(.hidden).controlSize(.small).fixedSize()
                 }
+                PencilField(title: "Name", text: $name, prompt: "What you call it")
                 PencilField(title: "Username or Email", text: $login, prompt: "Optional")
             } footer: {
-                Text("Make its password whenever you're ready.")
+                if editing == nil { Text("Next, make its new password and seal it.") }
             }
+        }
+        .onChange(of: site) { _, s in
+            guard editing == nil, name.isEmpty || name == guessed else { return }
+            let host = Platform.host(s)
+            guessed = Platform.suggestions.first { $0.1 == host }?.0 ?? Platform.nameFor(host)
+            name = guessed
+        }
+        .onAppear {
+            guard let editing else { return }
+            let p = model.main.platform(editing)
+            name = p.label; site = p.site; login = model.main.accounts[editing]?.login ?? ""
         }
     }
 }
@@ -839,12 +874,17 @@ struct ResealSheet: View {
 /// Askesis opens locked: Touch ID (or the Mac's password) first, like the Passwords app.
 struct LockScreen: View {
     @EnvironmentObject var model: AppModel
+
+    private var text: String {
+        if model.asking == .slow { return "Still getting ready. If macOS asks for permission, choose Allow." }
+        return model.authFailed ? "Not unlocked. Try again, or use your Mac's password." : "Unlock with Touch ID or your Mac's password."
+    }
+
     var body: some View {
-        Poster(title: "Askesis Is Locked",
-               text: model.authFailed ? "Not unlocked. Try again, or use your Mac's password." : "Unlock with Touch ID or your Mac's password.") {
+        Poster(title: "Askesis Is Locked", text: text) {
             Portrait(size: 250, asleep: true)
         } actions: {
-            Button("Unlock") { model.authenticate() }
+            Button(model.asking == .starting || model.asking == .slow ? "Unlocking…" : "Unlock") { model.unlockPressed() }
                 .buttonStyle(.shaded).controlSize(.large)
                 .keyboardShortcut(.defaultAction)
             if model.status?.protection.state == "locked" { Button("Use Recovery Key…") { model.recovering = true }.buttonStyle(.underlined) }

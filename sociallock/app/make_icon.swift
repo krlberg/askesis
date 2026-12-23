@@ -1,8 +1,8 @@
 // Draws the Askesis icon into an .iconset folder: a pencil drawing of Epictetus, who taught askesis (training), on a
 // white paper tile (Apple's icon grid). An original drawing, stroke by stroke; the same every time it's built.
-// Usage: make_icon <out.iconset> [folder]   (the folder gets Portrait.png, the drawing alone, and Face-*.png, the
-// same drawing in other poses, so that in the app he can blink, turn his head and smile; Phone.png and
-// Laptop*.png are laid over those)
+// Usage: make_icon <out.iconset> [folder]   (the folder gets Portrait.heic, the drawing alone, and Face-*.heic, the
+// same drawing in other poses, so that in the app he can blink, turn his head and smile; Phone.heic and
+// Laptop*.heic are laid over those)
 import Cocoa
 
 func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
@@ -576,7 +576,10 @@ if CommandLine.arguments.count > 2 {
     func save(_ name: String, _ px: Int, _ pose: Pose, _ item: Item?) {
         let u = CGFloat(px) / 1024
         guard let d = drawing(px, tile: nil, pose: pose, only: item)?.cropping(to: CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: ((item == nil || item == .phone ? 876 : 946) * u).rounded())) else { return }  // the laptop hangs a little lower
-        try? NSBitmapImageRep(cgImage: d).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
+        // HEIC looks the same here and takes a fraction of the space of PNG
+        guard let f = CGImageDestinationCreateWithURL(folder.appendingPathComponent(name + ".heic") as CFURL, "public.heic" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(f, d, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        CGImageDestinationFinalize(f)
     }
     var faces: [(String, Int, Pose, Item?)] = [("Portrait", 1100, Pose(), nil), ("Phone", 600, Pose(), .phone), ("Laptop", 600, Pose(), .laptop), ("Laptop-typing", 600, Pose(), .typing)]
     for (e, eyes) in [0, 0.45, 1].enumerated() {

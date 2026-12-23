@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
     @Published var sealTextFor: SealTarget?
     @Published var addingMailbox = false
     @Published var addingAccount = false
+    @Published var editingAccount: String?
     @Published var askStartOver = false
     /// Touch ID (or the Mac's password) opens the app, like the Passwords app. 
     @Published var unlocked = false
@@ -30,7 +31,11 @@ final class AppModel: ObservableObject {
     private var lockCount = 0
     private var vaultKey: Data?      // only while unlocked
     private var headers: [[String: Any]] = []
-    private var asking = false
+    /// Between pressing Unlock and the window opening: getting ready, then waiting for your finger.
+    enum Asking { case no, starting, slow, touch }
+    @Published var asking = Asking.no
+    private var touchPrompt: LAContext?
+    private var askAgain = false
     private var lockTimer: Timer?
     @Published var authFailed = false
     @Published var resealing: String?
@@ -106,12 +111,15 @@ final class AppModel: ObservableObject {
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        ticker?.tolerance = 0.3
         poller = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.lockFlow == nil else { return }
+                // Nobody's looking: it catches up when you come back to it.
+                guard let self, self.lockFlow == nil, NSApp.isActive || self.solvingSomething else { return }
                 await self.refresh(quiet: true)
             }
         }
+        poller?.tolerance = 10
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.lock() }
@@ -120,22 +128,33 @@ final class AppModel: ObservableObject {
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.lock() }
         }
+        authenticate()  // first in line, so nothing else holds up Touch ID
         Task { await refresh() }
     }
 
     /// Touch ID (or the Mac's password). With protection set up, that's what makes the Secure Enclave release the
     /// vault key, so there's no way around it; before that, it only opens the window.
     func authenticate() {
-        guard !unlocked, !asking else { return }
-        asking = true
+        guard !unlocked, asking == .no, bridge.isRunning else { return }
+        asking = .starting
         let count = lockCount
         Task {
-            defer { asking = false }
+            try? await Task.sleep(for: .seconds(2))
+            if asking == .starting { asking = .slow }
+        }
+        Task {
+            defer {
+                asking = .no
+                touchPrompt = nil
+                if askAgain { askAgain = false; authenticate() }
+            }
             do {
                 let r = try await keyFiles()
                 headers = r.headers
                 let ctx = LAContext()
                 ctx.localizedReason = "open your passwords"
+                asking = .touch
+                touchPrompt = ctx
                 if r.state == "none" {
                     if !isDemo {
                         guard try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "open your passwords") else { throw CryptError(message: "") }
@@ -150,6 +169,7 @@ final class AppModel: ObservableObject {
                 }
                 guard count == lockCount else { return }
                 opensNow()
+                if let all = try? await keyFiles(all: true).headers { headers = all }
             } catch let e as BridgeError {
                 authFailed = true
                 show(e.message, bad: true, title: "Askesis Couldn't Unlock")
@@ -157,6 +177,11 @@ final class AppModel: ObservableObject {
                 authFailed = true  // cancelled, or no match: the lock screen offers to try again
             }
         }
+    }
+
+    /// The Unlock button: always does something. If the Touch ID window got lost behind another one, it asks again.
+    func unlockPressed() {
+        if asking == .touch, let touchPrompt { askAgain = true; touchPrompt.invalidate() } else { authenticate() }
     }
 
     private func opensNow() {
@@ -173,8 +198,9 @@ final class AppModel: ObservableObject {
     }
 
     /// The public key files and this Mac's wrapped key.
-    private func keyFiles() async throws -> (state: String, headers: [[String: Any]], device: [String: Any]?) {
-        let o = try JSONSerialization.jsonObject(with: try await bridge.call("key-files")) as? [String: Any] ?? [:]
+    /// Without `all`, only what this Mac needs for Touch ID: no other folder is looked at, so it's immediate.
+    private func keyFiles(all: Bool = false) async throws -> (state: String, headers: [[String: Any]], device: [String: Any]?) {
+        let o = try JSONSerialization.jsonObject(with: try await bridge.call("key-files", all ? ["all": true] : [:])) as? [String: Any] ?? [:]
         return (o["state"] as? String ?? "none", o["headers"] as? [[String: Any]] ?? [], o["device"] as? [String: Any])
     }
 
@@ -213,7 +239,7 @@ final class AppModel: ObservableObject {
             guard count == lockCount else { return }
             vaultKey = d.key
         }
-        headers = try await keyFiles().headers
+        headers = try await keyFiles(all: true).headers
     }
 
     private func enrollThisMac(_ key: Data, vaultId: String) async throws {
@@ -228,7 +254,7 @@ final class AppModel: ObservableObject {
 
     func unlockWithRecovery(_ typed: String) {
         run {
-            let r = try await self.keyFiles()
+            let r = try await self.keyFiles(all: true)
             var found: (Data, [String: Any])?
             var problem: Error = CryptError(message: "The key file is missing. Put your Askesis folder back in Documents or iCloud Drive first.")
             for h in r.headers where found == nil {
@@ -248,7 +274,7 @@ final class AppModel: ObservableObject {
 
     func mergeWithRecovery(_ typed: String) {
         run {
-            let r = try await self.keyFiles()
+            let r = try await self.keyFiles(all: true)
             guard let key = r.headers.lazy.compactMap({ try? VaultCrypto.recover($0, recovery: typed) }).first(where: { $0 != self.vaultKey }) else {
                 throw CryptError(message: "That recovery key doesn't open the other passwords.")
             }
@@ -277,6 +303,7 @@ final class AppModel: ObservableObject {
     }
     func appActivated() {
         lockTimer?.invalidate()
+        if unlocked && lockFlow == nil { Task { await refresh(quiet: true) } }
         if started && !unlocked && !authFailed && !recovering { authenticate() }
     }
 
@@ -314,7 +341,10 @@ final class AppModel: ObservableObject {
         return s
     }
 
+    private var solvingSomething: Bool { main.solving || backup.solving || main.accounts.values.contains { $0.solving } }
+
     func apply(_ s: AppStatus) {
+        guard s != status else { autoOpen(s); return }  // the same as before: nothing to draw again
         status = s
         if s.clipUntil > Date().timeIntervalSince1970 { clipUntil = Date(timeIntervalSince1970: s.clipUntil) }
         now = Date()
@@ -402,7 +432,7 @@ final class AppModel: ObservableObject {
     /// True while any sheet is up, so an alert attaches to the sheet and not (also) to the window behind it.
     var anySheetOpen: Bool {
         lockFlow != nil || addingMailbox || addingAccount || showingCopies || sealTextFor != nil
-            || resealing != nil || sealingSaved != nil || relockVault != nil
+            || editingAccount != nil || resealing != nil || sealingSaved != nil || relockVault != nil
             || protecting != nil || recovering || merging || phoneMaking || phoneInstalling || macEditing != nil || macLocking != nil || savingNote != nil
     }
 
@@ -503,21 +533,35 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func addAccount(name: String, login: String, mailbox: String) {
-        let key = Platform.keyFor(name)
-        guard !key.isEmpty, key.first?.isLetter == true || key.first?.isNumber == true else {
-            show("Use letters or digits for the name.", bad: true); return
-        }
-        if main.accounts[key] != nil || Platform.socialOrder.contains(key) {
-            show("\(name) is already on the list.", bad: true); return
-        }
+    /// Adds a website under the name you gave it. Two accounts on one site are fine, as long as their names differ.
+    func addAccount(name: String, site: String, login: String) {
+        guard !nameTaken(name) else { show("\(name) is already on the list. Give this one another name.", bad: true); return }
+        let host = Platform.host(site)
+        let base = Platform.keyFor(name) ?? Platform.keyFor(host) ?? "website"
+        var key = base, n = 2
+        while main.accounts[key] != nil || backup.accounts[key] != nil || Platform.all[key] != nil { key = "\(base)\(n)"; n += 1 }
         run {
-            var body: [String: Any] = ["vault": "social", "account": key, "role": "social", "label": name, "login": login]
-            if !mailbox.isEmpty { body["mailbox"] = mailbox }
+            var body: [String: Any] = ["vault": "social", "account": key, "role": "social", "label": name, "site": host, "login": login]
+            if let m = self.main.mailboxKeys.first { body["mailbox"] = m }
             try await self.callStatus("account", body)
             self.addingAccount = false
-            self.show("Added \(name). Lock it whenever you're ready.")
+            Epictetus.smile()
         }
+    }
+
+    func editAccount(_ key: String, name: String, site: String, login: String) {
+        guard !nameTaken(name, except: key) else { show("\(name) is already on the list. Give this one another name.", bad: true); return }
+        run {
+            var body: [String: Any] = ["vault": "social", "account": key, "label": name == Platform.all[key]?.label ? "" : name, "login": login]
+            let host = Platform.host(site)
+            body["site"] = host == Platform.all[key]?.site ? "" : host
+            try await self.callStatus("account", body)
+            self.editingAccount = nil
+        }
+    }
+
+    private func nameTaken(_ name: String, except key: String? = nil) -> Bool {
+        main.socialKeys.contains { $0 != key && main.platform($0).label.caseInsensitiveCompare(name) == .orderedSame }
     }
 
     func removeAccount(_ account: String, vault: String = "social") {
@@ -700,7 +744,7 @@ extension VaultInfo {
     func platform(_ key: String) -> Platform { Platform.forAccount(key, accounts[key]) }
     func isMailbox(_ key: String) -> Bool { Platform.isMailbox(key, accounts[key]) }
 
-    /// The four social accounts first, then any others you added.
+    /// The ones everybody knows first, then the websites you added.
     var socialKeys: [String] {
         let extra = accounts.keys.filter { !Platform.socialOrder.contains($0) && !isMailbox($0) && $0 != "tuta" }.sorted()
         return Platform.socialOrder + extra

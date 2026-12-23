@@ -12,7 +12,7 @@ Askesis gives your social media accounts new passwords that you never see, then 
 
 <h2><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/what-dark.png"><img src="docs/img/what.png" height="44" alt="What it does"></picture></h2>
 
-- **Seals passwords until a date.** The missing piece of the key is published on that day by a [public network](https://drand.love), not before. Changing your clock does nothing.
+- **Seals passwords until a date**, for any website you add. The missing piece of the key is published on that day by a [public network](https://drand.love), not before. Changing your clock does nothing.
 - **Adds a puzzle as extra protection.** If that network ever disappears, days of computing open the seal instead. The puzzle always takes at least as long as the lock.
 - **Encrypts everything.** Touch ID opens it, and a recovery key on paper is your spare.
 - **Locks distractions on your Mac.** Make profiles like "Deep Work": no Slack, email or music, and YouTube only for learning. Lock one for an hour or a month, in every browser at once.

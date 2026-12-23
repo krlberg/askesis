@@ -62,10 +62,11 @@ def _no(x):
     raise ValueError("not allowed")
 
 
-def _load(f: Path) -> dict:
-    """Strict: a damaged or hostile file raises ValueError here instead of upsetting something later."""
+def _load(f: Path, fetch: bool = False) -> dict:
+    """Strict: a damaged or hostile file raises ValueError here instead of upsetting something later. `fetch`: download it
+    if it's only in iCloud and this Mac doesn't have the same file."""
     try:
-        d = json.loads(f.read_text(), parse_constant=_no)
+        d = json.loads(core.read_copy(f, places()[0] / f.name, fetch).decode(), parse_constant=_no)
     except RecursionError:
         raise ValueError("nested too deeply")
     if not isinstance(d, dict):
@@ -132,16 +133,16 @@ def _need_key() -> str:
 
 
 # ----------------------------------------------------------------------------------- key file
-def _headers() -> List[Tuple[Path, dict]]:
+def _headers(fetch: bool = False, where: Optional[List[Path]] = None) -> List[Tuple[Path, dict]]:
     out = []
-    for p in places():
+    for p in where or places():
         try:
             names = [n for n in _names(p) if KEY_FILES.fullmatch(n)]
         except OSError:
             continue
         for n in sorted(names, key=lambda n: (n != HEADER, n)):  # the main one first, then any set aside
             try:
-                h = _load(p / n)
+                h = _load(p / n, fetch)
                 r = h["recovery"]
                 if (_uuid(h["vault_id"]) and type(h["rev"]) is int and 0 < h["rev"] < 10**9 and _b64(h["mac"])
                         and isinstance(r, dict) and _b64(r["salt"]) and _b64(r["wrapped"])):
@@ -166,9 +167,9 @@ def other_vaults() -> List[str]:
 def merge(key: str) -> dict:
     """Brings another setup's passwords into this one, as versions with their own dates. Its files stay."""
     mine = _need_key()
-    found = [h for _, h in _headers() if h["vault_id"] != _header["vault_id"]]
+    found = [h for _, h in _headers(fetch=True) if h["vault_id"] != _header["vault_id"]]
     ids = {h["vault_id"] for h, good in zip(found, crypt("check", key=key, headers=found)["ok"]) if good}
-    recs = [r for _, _, r in _scan(None) if r["vault_id"] in ids]
+    recs = [r for _, _, r in _scan(None, fetch=True) if r["vault_id"] in ids]
     if not ids:
         raise SocialLockError("That recovery key doesn't open the other passwords.")
     for i in ids:  # for passwords sealed under that setup, which open on their own dates
@@ -194,7 +195,7 @@ def header() -> Optional[dict]:
     """The key file to unlock with: this Mac's own first; the newest revision of it anywhere."""
     if _header:
         return _header
-    found = [h for _, h in _headers()]
+    found = [h for _, h in _headers()] or [h for _, h in _headers(fetch=True)]  # a new Mac: worth waiting for
     if not found:
         return None
     return max((h for h in found if h["vault_id"] == found[0]["vault_id"]), key=lambda h: h["rev"])
@@ -207,6 +208,11 @@ def headers() -> List[dict]:
         if h not in out:
             out.append(h)
     return out
+
+
+def own_header(vault: str) -> List[dict]:
+    """The key file of `vault` in this Mac's own folder: enough to ask for Touch ID, without looking anywhere else."""
+    return [h for _, h in _headers(where=places()[:1]) if h["vault_id"] == vault][:1]
 
 
 def _any_items() -> bool:
@@ -225,11 +231,11 @@ def state() -> str:
     return "locked" if header() or _any_items() else "none"
 
 
-def _write_headers() -> None:
+def _write_headers(fetch: bool = False) -> None:
     data = json.dumps(_header, indent=1, sort_keys=True).encode()
     for p in places():
         try:
-            was = (p / HEADER).read_bytes()
+            was = core.read_file(p / HEADER, fetch) if fetch else core.read_copy(p / HEADER, places()[0] / HEADER)
         except FileNotFoundError:
             was = None
         except OSError:
@@ -269,7 +275,7 @@ def setup(key: str, new_header: dict) -> dict:
     if crypt("check", key=key, headers=[new_header])["ok"] != [True]:
         raise SocialLockError("That key file doesn't match.")
     _key, _header = key, new_header
-    _write_headers()
+    _write_headers(fetch=True)
     if sum(1 for _, h in _headers() if h == new_header) < min(2, len(places())):
         for p, h in _headers():
             if h == new_header:
@@ -300,11 +306,11 @@ def new_recovery(new_header: dict) -> None:
             or new_header["rev"] <= _header["rev"]):
         raise SocialLockError("That key file doesn't match.")
     _header = new_header
-    _write_headers()
+    _write_headers(fetch=True)
     missed = [p for p in places() if (p, new_header) not in _headers()]
     if missed:  # all or nothing: the old paper must never be the only one that opens a copy without you knowing
         _header = old
-        _write_headers()
+        _write_headers(fetch=True)
         raise SocialLockError(f"Couldn't update {missed[0]}, so your recovery key was not changed. Keep using the old one.")
 
 
@@ -352,7 +358,7 @@ def _ring_files() -> Dict[str, bytes]:
                 if re.fullmatch(r"askesis-ring [0-9a-f]{32}\.json", n):
                     r = _load(p / n)
                     if r.get("vault_id") == _header["vault_id"] and _uuid(r.get("for")) and _b64(r.get("data")):
-                        out.setdefault(n, (p / n).read_bytes())
+                        out.setdefault(n, core.read_copy(p / n, places()[0] / n))
         except (OSError, ValueError):
             continue
     return out
@@ -416,7 +422,7 @@ def _deleted() -> set:
         return set()
 
 
-def _scan(vault: Optional[str] = "") -> List[Tuple[Path, str, dict]]:
+def _scan(vault: Optional[str] = "", fetch: bool = False) -> List[Tuple[Path, str, dict]]:
     """(place, file name, record) of every encrypted file that belongs to this vault (None: to any vault)."""
     h = header()
     vault = h["vault_id"] if vault == "" and h else vault
@@ -430,7 +436,7 @@ def _scan(vault: Optional[str] = "") -> List[Tuple[Path, str, dict]]:
             if not n.endswith(".askesis"):
                 continue
             try:
-                r = _load(p / n)
+                r = _load(p / n, fetch)
                 if ((vault is None or r["vault_id"] == vault) and _uuid(r["vault_id"]) and core.NAME_RE.fullmatch(r["account"])
                         and type(r["created"]) is int and 0 <= r["created"] < 10**14
                         and re.fullmatch(r"[0-9a-f]{32}", r["id"]) and _b64(r["data"])):
@@ -498,7 +504,8 @@ def check() -> List[dict]:
         except (OSError, ValueError):
             key = False
         info = {"path": str(p), "good": len({i for _, i in mine}), "total": total, "key": key,
-                "readable": sum(q == p for q, *_ in txt)}
+                "readable": sum(q == p for q, *_ in txt),
+                "waiting": sum(str(p) == os.path.dirname(f) for f in core.wanted)}
         if "Mobile Documents" in str(p):
             files = [p / n for n, _ in mine] + ([p / HEADER] if key else [])
             info["files"], info["uploaded"] = len(files), core.icloud_uploaded(files)
@@ -559,7 +566,7 @@ def delete(account: str, passwords: List[str]) -> bool:
         core.write_atomic(_sealed_file(), json.dumps(sorted(_sealed() | {_tag(account, x) for x in passwords})).encode())
     core.write_atomic(_deleted_file(), json.dumps(sorted(_deleted() | ids)).encode())
     core.flush_disks([core.STORE / "vaults"] + core.roots())  # the sealed copies first, then delete
-    for p, n, r in _scan():
+    for p, n, r in _scan(fetch=True):  # a copy that's only in iCloud has to go too
         if r["id"] in ids:
             try:
                 (p / n).unlink()
@@ -597,6 +604,8 @@ def sync() -> int:
         for i, (r, _) in good.items():
             if i not in have:
                 name = _file(r)
+                if name in names and core.is_offloaded(p / name):
+                    continue  # it's in iCloud; it gets read in the background and looked at next time
                 if name in names:  # the damaged one stays, out of the way
                     try:
                         os.replace(p / name, p / (name + ".damaged"))

@@ -343,11 +343,25 @@ struct PencilLabel: LabelStyle {
     static func smile() { shared.smiledAt = Date(); shared.smiles += 1 }
 
     private static var pages: [String: NSImage] = [:]
-    fileprivate static func page(_ name: String) -> NSImage? {
-        if let p = pages[name] { return p }
-        guard let u = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Faces"), let p = NSImage(contentsOf: u) else { return nil }
-        pages[name] = p
+    /// The drawing at the size it's shown (he's `height` tall), so nothing has to be resized when he blinks.
+    fileprivate static func page(_ name: String, height: CGFloat) -> NSImage? {
+        let key = "\(name) \(Int(height))"
+        if let p = pages[key] { return p }
+        guard let u = Bundle.main.url(forResource: name, withExtension: "heic", subdirectory: "Faces"), let p = unpacked(u, height) else { return nil }
+        pages[key] = p
         return p
+    }
+
+    /// Unpacked once, into plain pixels. Left to itself macOS may unpack the file again every time he blinks.
+    private static func unpacked(_ u: URL, _ height: CGFloat) -> NSImage? {
+        guard let f = CGImageSourceCreateWithURL(u as CFURL, nil), let i = CGImageSourceCreateImageAtIndex(f, 0, nil), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let k = min(1, height * 2 / 513)  // two pixels to a point; he's 513 pixels tall in the files, and what he holds matches
+        let w = Int((CGFloat(i.width) * k).rounded()), h = Int((CGFloat(i.height) * k).rounded())
+        guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        c.interpolationQuality = .high
+        c.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return c.makeImage().map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
     }
 }
 
@@ -368,10 +382,10 @@ struct Portrait: View {
 
     var body: some View {
         Group {
-            if let i = Epictetus.page(page) {
-                Image(nsImage: i).resizable().interpolation(.high)
+            if let i = Epictetus.page(page, height: size) {
+                Image(nsImage: i).resizable()
                     .overlay(alignment: .top) {  // the laptop hangs a little below him
-                        if let h = holding.flatMap({ Epictetus.page($0.rawValue + ($0 == .laptop && tap ? "-typing" : "")) }) { Image(nsImage: h).resizable().interpolation(.high).aspectRatio(h.size, contentMode: .fill) }
+                        if let h = holding.flatMap({ Epictetus.page($0.rawValue + ($0 == .laptop && tap ? "-typing" : ""), height: size) }) { Image(nsImage: h).resizable().aspectRatio(h.size, contentMode: .fill) }
                     }
             } else {
                 MarkView(mark: .person, size: size * 0.6)

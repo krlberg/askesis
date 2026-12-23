@@ -61,7 +61,7 @@ You need Apple's Command Line Tools (`xcode-select --install`) and [Go](https://
 
 ```bash
 git clone https://github.com/krlberg/askesis && cd askesis
-GOBIN="$PWD/bin" go install -trimpath github.com/drand/tlock/cmd/tle@v1.2.0
+GOBIN="$PWD/bin" go install -trimpath -ldflags "-s -w" github.com/drand/tlock/cmd/tle@v1.2.0
 (cd sociallock/tube && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../../bin/askesis-tube .)
 ./social-lock install
 ```
@@ -74,7 +74,7 @@ They use throwaway folders and accounts, a pretend hosts file and a throwaway ap
 
 ```bash
 swiftc -O -swift-version 5 sociallock/app/VaultCrypto.swift sociallock/app/Crypt/main.swift -o bin/askesis-crypt
-for t in protect safety dates ui e2e phone mac mac_seals; do python3 tests/test_$t.py; done
+for t in protect offloaded safety dates ui e2e phone mac mac_seals; do python3 tests/test_$t.py; done
 (cd sociallock/tube && go test .)
 ```
 

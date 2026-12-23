@@ -19,6 +19,7 @@ def _run(cmd) -> None:
 def compile_app(src: Path, out: Path) -> None:
     sources = sorted(p for p in src.glob("*.swift") if p.name != "make_icon.swift")
     _run(["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-target", TARGET, *sources, "-o", out])
+    _run(["strip", "-x", out])  # names only a debugger needs: half the size
 
 
 ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py")
@@ -58,7 +59,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         (new / "Contents/Resources").mkdir(parents=True)
         shutil.copy2(tmp / "SocialLock", new / "Contents/MacOS/SocialLock")
         shutil.copy2(tmp / "AppIcon.icns", new / "Contents/Resources/AppIcon.icns")
-        shutil.copytree(tmp / "Faces", new / "Contents/Resources/Faces")
+        shutil.copytree(tmp / "Faces", new / "Contents/Resources/Faces", ignore=shutil.ignore_patterns("Portrait.*"))  # (that one is for the README)
         logos = sorted((src / "Logos").glob("*.png"))  # each service's own icon, for the account tiles
         if logos:
             (new / "Contents/Resources/Logos").mkdir()
@@ -67,7 +68,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         plist = {
             "CFBundleName": name, "CFBundleDisplayName": name,
             "CFBundleIdentifier": bundle_id, "CFBundleExecutable": "SocialLock",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.3", "CFBundleVersion": "8",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.4", "CFBundleVersion": "9",
             "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHumanReadableCopyright": "Askesis: training attention by holding back.",

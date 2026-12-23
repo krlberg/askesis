@@ -246,6 +246,9 @@ struct LockSheet: View {
                 Text("On \(name)'s Change-Password Page")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
+                    if let url = flow.platform.url {
+                        Button("Open \(flow.platform.site)") { NSWorkspace.shared.open(url) }.buttonStyle(.underlined)
+                    }
                     Text("Paste it as the new password. It's never shown. Where: \(flow.platform.passwordWhere.replacingOccurrences(of: " → ", with: " › "))")
                     if let until = model.clipUntil, until > Date() {
                         HStack(spacing: 4) {

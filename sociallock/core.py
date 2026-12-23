@@ -29,6 +29,7 @@ import tempfile
 import time
 import contextlib
 import fcntl
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -117,6 +118,138 @@ def write_atomic(path: Path, data: bytes) -> None:
         f.flush()
         os.fsync(f.fileno())  # handed to the drive before it replaces the old file
     os.replace(tmp, path)
+
+
+# ----------------------------------------------------------------------------------- reading copies
+# When the disk is nearly full, macOS keeps files of iCloud Drive only in iCloud ("dataless"). Reading one downloads
+# it first, a second or two each, so nothing you wait for may do that while this Mac has the same file itself. What
+# every copy contained is remembered by its date and size. macOS only takes a file off the Mac once it's in iCloud.
+DATALESS = 0x40000000
+
+
+class Offloaded(OSError):
+    """The file is only in iCloud right now, and what's in it isn't known here."""
+
+
+wanted: set = set()       # files that are only in iCloud and have to be read once
+_bytes: Dict[str, tuple] = {}   # path -> (version, contents), small files only
+_digests: Dict[str, tuple] = {}  # path -> (version, sha256)
+_seen: Optional[dict] = None    # copies-seen.json: path -> [date, size, sha256, reached iCloud]
+_seen_changed = False
+
+
+def is_offloaded(path: Path, st: Optional[os.stat_result] = None) -> bool:
+    try:
+        return bool((st or os.stat(path)).st_flags & DATALESS)
+    except (OSError, AttributeError):
+        return False
+
+
+def _is_copy(path: Path) -> bool:  # iCloud Drive, or Documents (which iCloud can also keep), or a backup folder
+    return not str(path).startswith((str(STORE), str(TOOL_DIR)))
+
+
+def _memory() -> dict:
+    global _seen
+    if _seen is None:
+        try:
+            d = json.loads((STORE / "copies-seen.json").read_text())
+            _seen = {k: v for k, v in d.items() if isinstance(v, list) and len(v) == 4}
+        except (OSError, ValueError, AttributeError):
+            _seen = {}
+    return _seen
+
+
+def _remember(path: Path, st: os.stat_result, sha: str, uploaded: Optional[bool] = None) -> None:
+    global _seen_changed
+    old = _memory().get(str(path))
+    same = old is not None and old[:3] == [st.st_mtime_ns, st.st_size, sha]
+    new = [st.st_mtime_ns, st.st_size, sha, uploaded if uploaded is not None else bool(same and old[3])]
+    if new != old:
+        _memory()[str(path)] = new
+        _seen_changed = True
+
+
+def save_memory() -> None:
+    """Keeps what's known about the copies for the next start. Only losing time depends on it, never a password."""
+    global _seen_changed
+    if _seen_changed:
+        _seen_changed = False
+        try:
+            write_atomic(STORE / "copies-seen.json", json.dumps({k: v for k, v in list(_memory().items()) if os.path.exists(k)}).encode())
+        except OSError:
+            pass
+
+
+def read_file(path: Path, fetch: bool = False) -> bytes:
+    """The contents. Offloaded is raised for a file that's only in iCloud, unless `fetch` allows the wait."""
+    st = os.stat(path)
+    if is_offloaded(path, st) and not fetch:
+        wanted.add(str(path))
+        raise Offloaded(11, "only in iCloud right now", str(path))
+    version = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    known = _bytes.get(str(path))
+    if known and known[0] == version:
+        return known[1]
+    data = Path(path).read_bytes()
+    st = os.stat(path)  # a download changes it
+    version = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    if len(data) == st.st_size:
+        sha = hashlib.sha256(data).hexdigest()
+        _digests[str(path)] = (version, sha)
+        if len(data) < 65536:
+            _bytes[str(path)] = (version, data)
+        if _is_copy(path):
+            _remember(path, st, sha)
+    return data
+
+
+def digest(path: Path, fetch: bool = False) -> str:
+    """Tells two files apart without reading them again while they haven't changed."""
+    st = os.stat(path)
+    if is_offloaded(path, st):
+        known = _memory().get(str(path))
+        if known and known[:2] == [st.st_mtime_ns, st.st_size]:
+            return known[2]
+    else:
+        known = _digests.get(str(path))
+        if known and known[0] == (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size):
+            return known[1]
+    return hashlib.sha256(read_file(path, fetch)).hexdigest()
+
+
+def is_known(path: Path) -> bool:
+    """Whether it can be compared right now. If not, it's put on the list of files to download."""
+    try:
+        digest(path)
+    except Offloaded:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def read_copy(path: Path, twin: Path, fetch: bool = False) -> bytes:
+    """Reads a copy; if it's only in iCloud and known to be the same as `twin` on this Mac, reads that one."""
+    if path != twin and is_offloaded(path):
+        try:
+            if digest(path) == digest(twin):
+                return read_file(twin)
+        except OSError:
+            pass
+    return read_file(path, fetch)
+
+
+def fetch_wanted() -> None:
+    """Downloads the files nothing is known about, so the next start knows them. Run in the background."""
+    def one(f: str) -> None:
+        try:
+            read_file(Path(f), fetch=True)
+        except OSError:
+            pass
+        wanted.discard(f)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(one, sorted(list(wanted))))
 
 
 def flush_disks(folders: List[Path]) -> None:
@@ -986,16 +1119,17 @@ class Vault:
         try:  # drand's tle tool too, so a copy opens on any Mac without installing anything
             tle = Path(tle_path())
             dest = self.path / "tool" / "bin" / "tle"
-            if not dest.exists() or dest.read_bytes() != tle.read_bytes():
+            if not dest.exists() or digest(dest) != digest(tle):
                 write_atomic(dest, tle.read_bytes())
                 dest.chmod(0o755)
         except (SocialLockError, OSError):
             pass
 
-    def mirror(self) -> List[Path]:
+    def mirror(self, fetch: bool = True) -> List[Path]:
         """Copies the vault to every copy folder (only changed files). It never deletes anything in a copy,
         a copy made with a different key is moved aside (renamed "... (older <date>)") instead of overwritten,
-        and a broken local account list is never copied. Returns the folders whose copy verified."""
+        and a broken local account list is never copied. Returns the folders whose copy verified.
+        Without `fetch`, a copy that's only in iCloud and not known here doesn't count and is left alone."""
         try:
             json.loads((self.path / "accounts.json").read_text())
             json.loads((self.path / "vault.json").read_text())
@@ -1004,18 +1138,19 @@ class Vault:
         ok = []
         want = {p.relative_to(self.path) for p in self.path.rglob("*")
                 if p.is_file() and not p.name.endswith(".tmp") and "__pycache__" not in p.parts}
-        mine = (self.path / "public.pem").read_bytes()
+        mine = digest(self.path / "public.pem")
         for dest in copy_dirs(self.name):
             try:
+                if not fetch and not all([is_known(dest / rel) for rel in want]):  # (a list: every one of them is noted)
+                    continue
                 theirs = dest / "public.pem"
-                if theirs.exists() and theirs.read_bytes() != mine:
+                if theirs.exists() and digest(theirs, fetch) != mine:
                     set_aside(dest)
                 for rel in want:
-                    src = (self.path / rel).read_bytes()
                     d = dest / rel
-                    if not d.exists() or d.read_bytes() != src:
-                        write_atomic(d, src)
-                if all((dest / rel).read_bytes() == (self.path / rel).read_bytes() for rel in want):
+                    if not d.exists() or digest(d, fetch) != digest(self.path / rel):
+                        write_atomic(d, (self.path / rel).read_bytes())
+                if all(digest(dest / rel, fetch) == digest(self.path / rel) for rel in want):
                     ok.append(dest)
             except OSError:
                 pass
@@ -1042,10 +1177,12 @@ class Vault:
         out = []
         for d in copy_dirs(self.name):
             try:
-                same = all((d / rel).exists() and (d / rel).read_bytes() == (self.path / rel).read_bytes()
+                same = all((d / rel).exists() and digest(d / rel) == digest(self.path / rel)
                            for rel in (Path("vault.json"), Path("key.tle"), Path("puzzle.json"), Path("accounts.json"))
                            if (self.path / rel).exists())
                 state = "up to date" if same else "MISSING or out of date"
+            except Offloaded:
+                state = "Coming from iCloud"
             except OSError as e:
                 state = f"can't check ({e.strerror})"
             info = {"path": str(d), "state": state}
@@ -1086,6 +1223,20 @@ class Vault:
 
 def icloud_uploaded(paths: List[Path]) -> int:
     """How many of these files macOS says have reached iCloud."""
+    sure, ask = 0, []
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        known = _memory().get(str(p))
+        if is_offloaded(p, st) or (known and known[3] and known[:2] == [st.st_mtime_ns, st.st_size]):
+            sure += 1
+        else:
+            ask.append((p, st))
+    if not ask:
+        return sure
+    paths = [p for p, _ in ask]
     js = """
 ObjC.import('Foundation');
 function run(argv) {
@@ -1095,9 +1246,15 @@ function run(argv) {
 }"""
     try:
         r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js, *map(str, paths)], capture_output=True, text=True, timeout=30)
-        return int(r.stdout.strip() or 0)
+        n = int(r.stdout.strip() or 0)
+        if n == len(ask):  # all of them, so each one: no need to ask again until it changes
+            for p, st in ask:
+                known = _memory().get(str(p))
+                if known and known[:2] == [st.st_mtime_ns, st.st_size]:
+                    _remember(p, st, known[2], True)
+        return sure + n
     except (OSError, ValueError, subprocess.SubprocessError):
-        return 0
+        return sure
 
 
 _uploads: Dict[str, tuple] = {}  # path -> (that version of the file, what macOS said, when)
@@ -1111,11 +1268,18 @@ def icloud_upload_state(path: Path) -> str:
         version = (s.st_ino, s.st_mtime_ns, s.st_size)
     except OSError:
         return "unknown"
+    if is_offloaded(path, s):
+        return "uploaded"
+    before = _memory().get(str(path))
+    if before and before[3] and before[:2] == [s.st_mtime_ns, s.st_size]:
+        return "uploaded"
     known = _uploads.get(str(path))
     if known and known[0] == version and (known[1] == "uploaded" or time.monotonic() - known[2] < 10):
         return known[1]
     state = _ask_icloud(path)
     _uploads[str(path)] = (version, state, time.monotonic())
+    if state == "uploaded" and before and before[:2] == [s.st_mtime_ns, s.st_size]:
+        _remember(path, s, before[2], True)
     return state
 
 
