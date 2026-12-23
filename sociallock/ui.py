@@ -194,7 +194,9 @@ def status(st: State) -> dict:
                                             method=os_["method"], puzzle_progress=os_["puzzle_progress"],
                                             is_open=os_["open"], solving=os_["solving"],
                                             puzzle_days=os_["puzzle_days"])
+        kept = plain.accounts()
         for a, info in s["accounts"].items():
+            info["note"] = a + NOTE in kept
             if info.get("plain"):
                 info["plain_older"] = plain.count_older(a)
         out.update(s)
@@ -207,7 +209,30 @@ def status(st: State) -> dict:
 
 
 # ----------------------------------------------------------------------------------- API
-NEEDS_UNLOCK = {"copy", "open", "reveal", "seal", "save", "seal-saved", "reseal", "paste"}
+NEEDS_UNLOCK = {"copy", "open", "reveal", "seal", "save", "seal-saved", "reseal", "paste", "save-note"}
+NOTE = "_recovery"  # an account's recovery phrase or backup codes, kept like a password under <account>_recovery
+
+
+def sealed_in(st: State, account: str):
+    """The still-locked vault this account's password is sealed in, or None."""
+    if list_vault(st, account).accounts.get(account, {}).get("plain"):
+        return None
+    v = list_vault(st, account) if account == "tuta" else get_vault(st, vault_of(st, account))
+    if not v.exists:
+        return None
+    s = v.status()
+    return v if not s["open"] and s["accounts"].get(account, {}).get("passwords") else None
+
+
+def seal_note(st: State, v: Vault, account: str) -> None:
+    """A recovery phrase can reset the password, so once the password is sealed it's sealed too, in the same vault."""
+    if plain.state() != "unlocked":
+        return  # the next unlock does it (relist)
+    texts = plain.history(account + NOTE)
+    for t in reversed(texts):
+        v.seal_secret(account, t, kind="recovery")
+    if texts and v.mirror():
+        plain.delete(account + NOTE, texts)
 
 
 def relist(st: State) -> None:
@@ -215,6 +240,15 @@ def relist(st: State) -> None:
     if plain.state() != "unlocked" or not st.vault.exists:
         return
     for a in plain.accounts():
+        if a.endswith(NOTE):
+            a = a[:-len(NOTE)]
+            if a not in list_vault(st, a).accounts:
+                list_vault(st, a).set_meta(a)
+                list_vault(st, a).mirror()
+            v = sealed_in(st, a)
+            if v:
+                seal_note(st, v, a)
+            continue
         if not list_vault(st, a).accounts.get(a, {}).get("plain"):
             list_vault(st, a).set_meta(a, plain="unconfirmed")  # we can't know if the site took it
             list_vault(st, a).mirror()
@@ -317,6 +351,10 @@ def api(st: State, path: str, body: dict):
             text = plain.read(core.check_name(body.get("account", "")), int(body.get("index") or 0))
             if not text:
                 raise SocialLockError("There's no saved password for it.")
+        elif what == "note":
+            text = plain.read(core.check_name(body.get("account", "")) + NOTE)
+            if not text:
+                raise SocialLockError("There's no recovery phrase saved for it.")
         elif what == "secret":
             if body.get("id", "") in st.opened and st.opened[body["id"]] is None:
                 raise SocialLockError("It was sealed under an earlier setup. Add that recovery key first: Backups, Details, "
@@ -350,6 +388,7 @@ def api(st: State, path: str, body: dict):
                 if plain.delete(p["account"], plain.history(p["account"])):
                     lv.set_meta(p["account"], plain="")
                 lv.mirror()
+            seal_note(st, v, p["account"])
         relock_done = v.finish_relock_if_done()
         v.mirror()
         return {"ok": ok, "relock_done": relock_done, **status(st)}
@@ -361,6 +400,24 @@ def api(st: State, path: str, body: dict):
                 st.pending.pop(f"{list_vault(st, eid.split(':', 1)[1]).name}/{eid}", None)
         st.clear()
         return {"ok": True}
+    if path == "save-note":  # a recovery phrase or backup codes: encrypted, copy it any time the app is unlocked
+        account = core.check_name(body.get("account", ""))
+        text = clipboard.read_text().strip()
+        if not text:
+            raise SocialLockError("The clipboard is empty. Copy the text first.")
+        if len(text) > 20000:
+            raise SocialLockError("That's too long to be a recovery phrase. Copy only the words or codes.")
+        if account not in list_vault(st, account).accounts:
+            list_vault(st, account).set_meta(account)
+            list_vault(st, account).mirror()
+        where = plain.save(account + NOTE, text)
+        if len(where) < min(2, len(plain.places())) or plain.read(account + NOTE) != text:
+            raise SocialLockError("Couldn't save it in two places. Keep your original and try again.")
+        v = sealed_in(st, account)
+        if v:
+            seal_note(st, v, account)
+        clipboard.clear()
+        return status(st)
     if path == "paste":
         text = clipboard.read_text().strip()
         if not text:
@@ -451,6 +508,7 @@ def api(st: State, path: str, body: dict):
             raise SocialLockError("Sealed on this Mac, but no copy could be saved, so the plain copies were kept.")
         if plain.delete(account, versions):  # exactly what was sealed; anything that arrived meanwhile stays saved
             main.set_meta(account, plain="")
+        seal_note(st, own, account)
         main.mirror()
         return dict(status(st), verified=len(copies))
     if path == "backup-folders":  # list, or add/remove an extra backup place; adding copies everything there
@@ -507,6 +565,9 @@ def api(st: State, path: str, body: dict):
         puzzle_days = float(body["puzzle_days"]) if body.get("puzzle_days") not in (None, "") else None
         ts = time.time() + (puzzle_days or 0) * 86400 if method == "puzzle" else parse_until(body)
         own.relock(None if method == "puzzle" else ts, puzzle_days, method)  # the old vault is kept, never deleted
+        for x in reversed(data[account]["secrets"]):  # recovery phrases and codes stay locked along with it
+            if x["kind"] != "password" and x["value"]:
+                own.seal_secret(account, x["value"], x["kind"])
         entry_id = own.seal_secret(account, keep["value"], "password", main.accounts[account].get("login") or None)
         own.confirm(entry_id, bool(keep.get("confirmed")))
         copies = own.mirror()

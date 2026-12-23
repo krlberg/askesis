@@ -205,22 +205,28 @@ def tle_path() -> str:
     raise SocialLockError("drand's `tle` tool is missing (expected in bin/tle next to the tool).")
 
 
+_good_endpoint = ""  # the drand server that answered last; asked first next time
+
+
 def _tle(args: List[str], data: bytes) -> bytes:
+    global _good_endpoint
+    due = "-d" not in args or round_time(capsule_round(data)) <= time.time()
     errors: List[str] = []
     for attempt in range(3):  # a Wi-Fi hiccup or a server that's a few seconds behind shouldn't fail the whole thing
         if attempt:
             time.sleep(2 * attempt)
         errors = []
-        for ep in ENDPOINTS:
+        for ep in sorted(ENDPOINTS, key=lambda e: e != _good_endpoint):
             try:
                 r = subprocess.run([tle_path(), "-n", ep, "-c", CHAIN, *args], input=data, capture_output=True, timeout=20)
             except subprocess.TimeoutExpired:
                 errors.append(f"{ep}: no answer")
                 continue
             if r.returncode == 0:
+                _good_endpoint = ep
                 return r.stdout
             err = r.stderr.decode(errors="replace").strip()
-            if "too early" in err:
+            if "too early" in err and not due:  # tle also says this when a server is down, so once it's due ask the others
                 raise SocialLockError("too early")
             errors.append(f"{ep}: {err[-160:]}")
     raise SocialLockError("could not reach drand:\n  " + "\n  ".join(errors))

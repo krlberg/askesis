@@ -35,6 +35,8 @@ struct RootView: View {
         .sheet(item: Binding(get: { model.relockVault.map { RelockTarget(vault: $0) } },
                              set: { model.relockVault = $0?.vault })) { RelockSheet(vault: $0.vault).environmentObject(model) }
         .sheet(item: $model.sealTextFor) { SealTextSheet(target: $0).environmentObject(model) }
+        .sheet(item: Binding(get: { model.savingNote.map { RelockTarget(vault: $0) } },
+                             set: { model.savingNote = $0?.vault })) { SaveNoteSheet(account: $0.vault).environmentObject(model) }
         .sheet(isPresented: $model.addingMailbox) { AddMailboxSheet().environmentObject(model) }
         .sheet(isPresented: $model.addingAccount) { AddAccountSheet().environmentObject(model) }
         .sheet(item: $model.protecting) { ProtectSheet(renewing: $0.renewing).environmentObject(model) }
@@ -177,7 +179,7 @@ struct AccountRow: View {
         let login = info?.login ?? ""
         let base = login.isEmpty ? nil : login
         switch info?.state ?? .todo {
-        case .saved: return [base, model.status?.protection.state == "none" ? "Saved, not protected yet" : "Encrypted, not sealed"].compactMap { $0 }.joined(separator: " · ")
+        case .saved: return [base, model.status?.protection.state == "none" ? "Saved, not protected yet" : (info?.note == true ? "Encrypted, with recovery" : "Encrypted, not sealed")].compactMap { $0 }.joined(separator: " · ")
         case .signedIn: return "Still signed in for the codes"
         case .check: return "Not confirmed yet"
         case .locked:
@@ -312,16 +314,19 @@ struct RowMenu: View {
                     }
                 }
             }
-            Button(mailbox ? "Seal Recovery Code from Clipboard…" : "Seal 2FA Backup Codes from Clipboard…") {
-                model.sealTextFor = SealTarget(vault: vname == "backup" ? "backup" : (own ?? "social"), account: key)
+            let note = mailbox ? "Recovery Phrase" : "2FA Backup Codes"
+            if info?.note == true { Button("Copy \(note)") { model.copyNote(key) } }
+            ForEach(open ? model.secrets(vaultName, key).filter { $0.kind != "password" } : []) { s in
+                Button("Copy \(s.kind == "recovery" ? note : s.kind)") { model.copySecret(s.id) }
             }
+            Button(info?.note == true ? "Replace \(note)…" : "Save \(note)…") { model.savingNote = key }
             if let login = info?.login, !login.isEmpty {
                 Button("Copy Address") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(login, forType: .string)
                 }
             }
-            if info != nil && (info?.passwords ?? 0) + (info?.other ?? 0) == 0 && info?.plain == nil {
+            if info != nil && info?.note != true && (info?.passwords ?? 0) + (info?.other ?? 0) == 0 && info?.plain == nil {
                 Divider()
                 Button("Remove from List", role: .destructive) { model.removeAccount(key) }
             }
@@ -628,6 +633,27 @@ struct RelockSheet: View {
                 DurationPicker(date: $date)
             } footer: {
                 Text("This makes a new vault with a new date. Then you lock each account again with a new password. The old vault is kept.")
+            }
+        }
+    }
+}
+
+/// A recovery phrase or 2FA backup codes: from the clipboard straight into an encrypted file, never shown.
+struct SaveNoteSheet: View {
+    @EnvironmentObject var model: AppModel
+    let account: String
+    var body: some View {
+        let list = model.vaultName(for: account) == "backup" ? model.backup : model.main
+        let p = list.platform(account)
+        let mailbox = list.isMailbox(account) || account == "tuta"
+        SheetForm(title: "Save \(p.label) \(mailbox ? "Recovery Phrase" : "2FA Backup Codes")", platform: p,
+                  primary: "Save from Clipboard", primaryDisabled: model.busy, action: { model.saveNote(account) }) {
+            Section {
+                Text(mailbox ? "1. Open the original and copy only the words." : "1. Copy the codes.")
+                Text("2. Come back and choose Save from Clipboard.")
+                Text("3. To check it, choose Copy in the ⋯ menu, paste it somewhere and compare. Then delete the original.")
+            } footer: {
+                Text("It's encrypted like your passwords. When \(p.label) is sealed, this is sealed with it, because it can reset the password.")
             }
         }
     }

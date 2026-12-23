@@ -23,10 +23,11 @@ struct AccountInfo: Decodable, Hashable {
     var plainOlder = 0       // older plain passwords kept (after making a new one)
     var solving = false      // this Mac is working on its puzzle right now
     var puzzleDays: Double?
+    var note = false         // its recovery phrase or backup codes are saved (encrypted, not sealed)
 
     enum CodingKeys: String, CodingKey {
         case login, site, passwords, other, confirmed, locked_at, role, mailbox, provider, label, stage, vault, unlock_ts
-        case plain, method, puzzle_progress, is_open, plain_older, solving, puzzle_days
+        case plain, method, puzzle_progress, is_open, plain_older, solving, puzzle_days, note
     }
 
     init() {}
@@ -52,6 +53,7 @@ struct AccountInfo: Decodable, Hashable {
         isOpen = try c.decodeIfPresent(Bool.self, forKey: .is_open)
         plainOlder = try c.decodeIfPresent(Int.self, forKey: .plain_older) ?? 0
         solving = try c.decodeIfPresent(Bool.self, forKey: .solving) ?? false
+        note = try c.decodeIfPresent(Bool.self, forKey: .note) ?? false
         puzzleDays = try c.decodeIfPresent(Double.self, forKey: .puzzle_days)
     }
 

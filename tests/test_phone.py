@@ -103,6 +103,9 @@ def main():
     past = core.round_at(time.time()) - 20
     rec = dict(phone._get(lock["id"]), until=core.round_time(past), round=past, capsule=core.tlock(b"removal-pw", past, force=True).decode())
     phone._save(rec)
+    good, core.ENDPOINTS, core._good_endpoint = core.ENDPOINTS, ["http://127.0.0.1:9/"] + core.ENDPOINTS, ""
+    ok(core.tunlock(rec["capsule"].encode()) == b"removal-pw", "a drand server that's down doesn't stop it: the next one is asked")
+    core.ENDPOINTS = good
     ok(phone.status()["locks"][0]["state"] == "ended" and phone.removal_password(lock["id"]) == "removal-pw", "after the end, the removal password opens")
     for f in (TMP / "store/phone-locks").iterdir():
         f.unlink()

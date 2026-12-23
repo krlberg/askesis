@@ -265,6 +265,50 @@ def main():
     ok(red in got, "without Askesis, the paper key and the tool open it too")
     ok(b("reseal", account="reddit", method="puzzle", puzzle_days=1)[0] == 200, "lock again with the same password works")
 
+    print("recovery phrases")
+    words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+    def note_files():
+        return [f for d in (LOCAL, DOCS / "Askesis/Passwords", CLOUD / "Askesis/Passwords") for f in d.glob("discord_recovery*.askesis")]
+    def wait_open(a):
+        b("solve", vault="own-" + a)
+        for _ in range(200):
+            if b("status")[1]["accounts"][a]["is_open"]:
+                return
+            time.sleep(0.1)
+    clipboard.copy_secret(words)
+    code, s = b("save-note", account="discord")
+    ok(code == 200 and s["accounts"]["discord"]["note"] and len(note_files()) == 3 and clipboard.read_text() == "", "saved in three places, clipboard cleared")
+    ok(not grep("foxtrot"), "and readable nowhere")
+    ok("discord_recovery" not in s["accounts"], "it isn't an account of its own")
+    b("lock")
+    ok(b("copy", what="note", account="discord")[0] == 400, "locked: it can't be copied")
+    s = b("unlock", key=key)[1]
+    b("copy", what="note", account="discord")
+    ok(clipboard.read_text() == words and "discord_recovery" not in s["accounts"], "unlocked: it comes back exactly")
+    e = b("save", account="discord")[1]["entry_id"]
+    b("confirm", vault="social", entry_id=e, ok=True)
+    ok(b("status")[1]["accounts"]["discord"]["note"], "a new saved password leaves it alone")
+    s = b("seal-saved", account="discord", method="puzzle", puzzle_days=1)[1]
+    ok(not s["accounts"]["discord"]["note"] and not note_files() and b("copy", what="note", account="discord")[0] == 400, "sealing the account seals it too")
+    clipboard.copy_secret(words + " two")
+    s = b("save-note", account="discord")[1]
+    ok(not s["accounts"]["discord"]["note"] and not note_files(), "saved while the account is sealed: goes straight into the seal")
+    wait_open("discord")
+    got = [x for x in b("open", vault="own-discord")[1]["accounts"][0]["secrets"] if x["kind"] == "recovery"]
+    texts = []
+    for x in got:
+        b("copy", what="secret", id=x["id"])
+        texts.append(clipboard.read_text())
+    ok(texts == [words + " two", words], "once it opens, both are there, newest first")
+    ok(b("reseal", account="discord", method="puzzle", puzzle_days=1)[0] == 200 and b("open", vault="own-discord")[0] == 400, "lock again")
+    wait_open("discord")
+    ok(sum(x["kind"] == "recovery" for x in b("open", vault="own-discord")[1]["accounts"][0]["secrets"]) == 2, "takes them along")
+
+    clipboard.copy_secret(words)
+    b("save-note", account="linkedin")
+    plain.unlock(key)
+    want["linkedin_recovery"] = [words]
+
     print("set up again before iCloud caught up")
     b.close(); plain.lock()
     held = TMP / "held"
@@ -282,7 +326,7 @@ def main():
     out = plain.crypt("recover", header=[h for h in plain.headers() if h["vault_id"] == keys["header"]["vault_id"]][0], recovery=keys["recovery"])
     s = b("merge", key=out["key"])[1]
     plain.unlock(second["key"])
-    ok(s["protection"]["other_vaults"] == 0 and all(set(want[a]) <= set(plain.history(a)) for a in want), "its paper key brings every password in")
+    ok(s["protection"]["other_vaults"] == 0 and all(set(want[a]) <= set(plain.history(a)) for a in want), "its paper key brings every password and recovery phrase in")
     b("solve", vault="own-reddit")
     for _ in range(200):
         if b("status")[1]["accounts"]["reddit"]["is_open"]:

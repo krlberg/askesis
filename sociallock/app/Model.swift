@@ -37,6 +37,7 @@ final class AppModel: ObservableObject {
     @Published var showingCopies = false
     @Published var sealingSaved: String?
     @Published var tab = "passwords"
+    @Published var savingNote: String?
     @Published var phone: PhoneStatus?
     @Published var phoneMaking = false
     @Published var phoneInstalling = false
@@ -375,7 +376,7 @@ final class AppModel: ObservableObject {
     var anySheetOpen: Bool {
         lockFlow != nil || addingMailbox || addingAccount || showingCopies || sealTextFor != nil
             || resealing != nil || sealingSaved != nil || relockVault != nil
-            || protecting != nil || recovering || merging || phoneMaking || phoneInstalling
+            || protecting != nil || recovering || merging || phoneMaking || phoneInstalling || savingNote != nil
     }
 
     // MARK: actions
@@ -547,6 +548,23 @@ final class AppModel: ObservableObject {
             self.resealing = nil
             for k in self.opened.keys where k.hasPrefix("own-\(account)") { self.opened[k] = nil }
             self.show("Locked again with the same password. Saved on this Mac + \(s.verified ?? 0) copies.")
+        }
+    }
+
+    func saveNote(_ account: String) {
+        run {
+            try self.needProtection()
+            try await self.callStatus("save-note", ["account": account])
+            self.savingNote = nil
+        }
+    }
+
+    func copyNote(_ account: String) { copyItem(["what": "note", "account": account]) }
+
+    private func copyItem(_ body: [String: Any]) {
+        run {
+            let r = try await self.call("copy", body, as: ClipReply.self)
+            self.clipUntil = Date(timeIntervalSince1970: r.clip_until)
         }
     }
 
