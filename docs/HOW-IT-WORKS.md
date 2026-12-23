@@ -16,7 +16,7 @@ You can also keep a password unsealed: encrypted, copied when you need it, never
 - A second copy of that key is wrapped by a recovery key, which is shown once, for you to write on paper.
 - Sealed passwords are encrypted with your key as well, so once the date comes they still need Touch ID or the recovery key.
 - Copies live on the Mac, in Documents and in iCloud Drive, plus any folder you add. Archived seals are never deleted.
-- There is no account, server or analytics. The app goes online for drand, and to ask the App Store when you look up an app to block on an iPhone.
+- There is no account, server or analytics. The app goes online for drand, and to ask the App Store when you look up an app to block on an iPhone. During a YouTube lock, the filter talks to YouTube and nothing else.
 
 ## Limits
 
@@ -27,17 +27,35 @@ You can also keep a password unsealed: encrypted, copied when you need it, never
 - drand has to stay honest: if enough of its members worked together, they could open a date seal early.
 - The app is signed locally, not notarized by Apple.
 
+## The Mac tab
+
+A profile is a list of apps, websites and YouTube rules. Locking it can't be undone before the time you chose, only made longer (5 minutes to 90 days). It ends by itself.
+
+- **One setup.** A small background service runs as root, because only root can block a site for every browser. macOS asks for your password; Askesis never sees it. You can remove the service in the same tab when no lock is on.
+- **Websites** are blocked in `/etc/hosts`, below every browser and extension. Your own lines in that file stay.
+- **Apps** are asked to quit, then closed whenever they open.
+- **YouTube: Learning Only** sends YouTube through a filter on your own Mac. It plays videos that YouTube itself labels *Education* or *Science & Technology*, plus channels you allow, and hides the home feed and Shorts. "Music" also closes music videos.
+- **The certificate.** To read YouTube's labels the filter needs a certificate that your Mac trusts. It is made on your Mac, works only for `youtube.com` and `youtube-nocookie.com`, and the key that signed it is thrown away. The filter runs without any rights, and nothing it sees is stored or sent anywhere.
+
+What it can't do:
+
+- Someone with the Mac's admin password can stop it. It is a strong speed bump, not a wall.
+- A VPN or proxy extension in a browser can go around it. So can your phone.
+- A website is a list of names. Rare subdomains can be missing, and you can add them.
+- YouTube's labels are chosen by whoever uploads the video, so some are wrong.
+
 ## The iPhone tab
 
 Experimental, and **not yet tested on a real supervised iPhone**. It makes a profile that blocks the apps and websites you pick or type, until a time you choose. iOS only obeys it on a *supervised* iPhone, and turning that on **erases the phone once**. The profile travels over your own Wi-Fi without encryption, for at most 10 minutes. Start with a 15-minute lock.
 
 ## Build it yourself
 
-You need Apple's Command Line Tools (`xcode-select --install`) and [Go](https://go.dev), for drand's `tle`.
+You need Apple's Command Line Tools (`xcode-select --install`) and [Go](https://go.dev), for drand's `tle` and the YouTube filter.
 
 ```bash
 git clone https://github.com/krlberg/askesis && cd askesis
 GOBIN="$PWD/bin" go install -trimpath github.com/drand/tlock/cmd/tle@v1.2.0
+(cd sociallock/tube && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../../bin/askesis-tube .)
 ./social-lock install
 ```
 
@@ -45,11 +63,12 @@ That compiles the app and puts it in Applications.
 
 ## Tests
 
-They use throwaway folders and accounts, and never touch real passwords. The Mac has to be awake and online.
+They use throwaway folders and accounts, a pretend hosts file and a throwaway app. They never touch real passwords, block anything on your Mac or close your apps. The Mac has to be awake and online.
 
 ```bash
 swiftc -O -swift-version 5 sociallock/app/VaultCrypto.swift sociallock/app/Crypt/main.swift -o bin/askesis-crypt
-for t in protect safety dates ui e2e phone; do python3 tests/test_$t.py; done
+for t in protect safety dates ui e2e phone mac; do python3 tests/test_$t.py; done
+(cd sociallock/tube && go test .)
 ```
 
 ## Where things are
@@ -60,5 +79,8 @@ for t in protect safety dates ui e2e phone; do python3 tests/test_$t.py; done
 | `sociallock/plain.py` | Encrypted saved passwords, recovery key |
 | `sociallock/ui.py` | The private pipe between the app and the engine (no network port) |
 | `sociallock/phone.py` | iPhone locks |
+| `sociallock/mac.py` | Mac profiles and locks |
+| `sociallock/macguard.py` | The background service that does the blocking |
+| `sociallock/tube/` | The YouTube filter (Go, standard library only) |
 | `sociallock/app/` | The SwiftUI app; `Pencil.swift` draws every line in it |
 | `tests/` | End-to-end checks |

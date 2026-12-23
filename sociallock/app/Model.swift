@@ -41,6 +41,10 @@ final class AppModel: ObservableObject {
     @Published var passwordPlaces: [PasswordPlace] = []
     @Published var phone: PhoneStatus?
     @Published var phoneMaking = false
+    @Published var mac: MacStatus?
+    @Published var macTrusted = false  // whether this Mac accepts the YouTube filter's certificate
+    @Published var macEditing: MacProfile?
+    @Published var macLocking: MacProfile?
     @Published var phoneInstalling = false
     @Published var phonePasswordText: String?
     @Published var opened: [String: [OpenedAccount]] = [:]
@@ -396,7 +400,7 @@ final class AppModel: ObservableObject {
     var anySheetOpen: Bool {
         lockFlow != nil || addingMailbox || addingAccount || showingCopies || sealTextFor != nil
             || resealing != nil || sealingSaved != nil || relockVault != nil
-            || protecting != nil || recovering || merging || phoneMaking || phoneInstalling || savingNote != nil
+            || protecting != nil || recovering || merging || phoneMaking || phoneInstalling || macEditing != nil || macLocking != nil || savingNote != nil
     }
 
     // MARK: actions

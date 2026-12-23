@@ -342,7 +342,7 @@ def build_app(dest: Path) -> Path:
 def cmd_install(v: Vault, args) -> None:
     dest = core.STORE
     src = Path(__file__).resolve().parent
-    files = ["__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "cli.py", "ui.py", "appbuild.py", "app/Crypt/main.swift"]
+    files = ["__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py", "app/Crypt/main.swift"]
     files += [str(p.relative_to(src)) for p in sorted((src / "app").glob("*.swift"))]
     files += [str(p.relative_to(src)) for p in sorted((src / "app" / "Logos").glob("*.png"))]
     for old in ("ui.html", "app/SocialLock.swift"):  # the old web-view window
@@ -353,6 +353,10 @@ def cmd_install(v: Vault, args) -> None:
     if Path(tle).resolve() != (dest / "bin/tle").resolve():
         (dest / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(tle, dest / "bin/tle")
+    tube = src.parent / "bin/askesis-tube"
+    if tube.resolve() != (dest / "bin/askesis-tube").resolve():
+        core.write_atomic(dest / "bin/askesis-tube", tube.read_bytes())
+        (dest / "bin/askesis-tube").chmod(0o755)
     from . import appbuild
     appbuild.compile_crypt(src / "app", dest / "bin/askesis-crypt")
     launcher = dest / "social-lock"

@@ -18,3 +18,5 @@ device-key.json
 askesis-key*.json
 askesis-ring*.json
 phone-locks/
+mac-locks/
+mac-profiles.json

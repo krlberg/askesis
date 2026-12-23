@@ -158,13 +158,23 @@ struct PhoneView: View {
 }
 
 /// Something you typed yourself: a website, or an app found in the App Store.
-struct PhoneExtra: Codable, Identifiable, Hashable {
+struct Extra: Codable, Identifiable, Hashable {
     let id: String  // the address, or the app's bundle ID
     let name: String
     let site: Bool
 
-    static var saved: [PhoneExtra] {
-        get { UserDefaults.standard.data(forKey: "phoneExtras").flatMap { try? JSONDecoder().decode([PhoneExtra].self, from: $0) } ?? [] }
+    /// "https://www.example.com/page" is example.com. Nil if it isn't an address at all.
+    static func website(_ typed: String) -> Extra? {
+        var host = typed.lowercased()
+        if let r = host.range(of: "://") { host = String(host[r.upperBound...]) }
+        host = String(host.prefix { !"/:?#".contains($0) })
+        if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
+        guard host.wholeMatch(of: #/([a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9\-]{1,62}/#) != nil else { return nil }
+        return Extra(id: host, name: host, site: true)
+    }
+
+    static var saved: [Extra] {
+        get { UserDefaults.standard.data(forKey: "phoneExtras").flatMap { try? JSONDecoder().decode([Extra].self, from: $0) } ?? [] }
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "phoneExtras") }
     }
 }
@@ -192,7 +202,7 @@ struct NewPhoneLockSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     @State private var picked: Set<String> = []
-    @State private var extras = PhoneExtra.saved
+    @State private var extras = Extra.saved
     @State private var typed = ""
     @State private var found: [AppStore.Found] = []
     @State private var note: String?  // what the search says
@@ -235,7 +245,7 @@ struct NewPhoneLockSheet: View {
                             Text(app.sellerName ?? "").font(.text(13)).foregroundStyle(Ink.soft).lineLimit(1)
                         }
                         Spacer()
-                        Button("Block") { take(PhoneExtra(id: app.bundleId, name: app.name, site: false)) }.controlSize(.small)
+                        Button("Block") { take(Extra(id: app.bundleId, name: app.name, site: false)) }.controlSize(.small)
                     }
                 }
                 if let note { Text(note).foregroundStyle(Ink.soft) }
@@ -265,12 +275,8 @@ struct NewPhoneLockSheet: View {
         if let known = model.phone?.apps.first(where: { $0.label.lowercased() == w.lowercased() }) {
             picked.insert(known.key); typed = ""
         } else if w.contains("."), !w.contains(" ") {
-            var host = w.lowercased()
-            if let r = host.range(of: "://") { host = String(host[r.upperBound...]) }
-            host = String(host.prefix { !"/:?#".contains($0) })
-            if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
-            guard host.wholeMatch(of: #/([a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9\-]{1,62}/#) != nil else { note = "That isn't a website address."; return }
-            take(PhoneExtra(id: host, name: host, site: true))
+            guard let site = Extra.website(w) else { note = "That isn't a website address."; return }
+            take(site)
         } else {
             note = "Looking in the App Store…"
             Task {
@@ -284,15 +290,15 @@ struct NewPhoneLockSheet: View {
         }
     }
 
-    private func take(_ x: PhoneExtra) {
-        if !extras.contains(where: { $0.id == x.id }) { extras.append(x); PhoneExtra.saved = extras }
+    private func take(_ x: Extra) {
+        if !extras.contains(where: { $0.id == x.id }) { extras.append(x); Extra.saved = extras }
         picked.insert(x.id)
         typed = ""; found = []; note = nil
     }
 
-    private func forget(_ x: PhoneExtra) {
+    private func forget(_ x: Extra) {
         extras.removeAll { $0.id == x.id }; picked.remove(x.id)
-        PhoneExtra.saved = extras
+        Extra.saved = extras
     }
 
     private func make() {

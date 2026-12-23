@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 
-from . import clipboard, core, phone, plain
+from . import clipboard, core, mac, phone, plain
 from .core import SocialLockError, TooEarly, Vault
 
 
@@ -301,6 +301,14 @@ def api(st: State, path: str, body: dict):
             for k in [k for k in st.pending if "/plain:" in k]:
                 del st.pending[k]
         return status(st)
+    if path == "mac":
+        return mac.status()
+    if path == "mac-save":
+        return mac.save_profile(body.get("profile") or {})
+    if path == "mac-delete":
+        return mac.delete_profile(str(body.get("id")))
+    if path == "mac-lock":
+        return mac.lock(str(body.get("id")), float(body.get("seconds") or 0), body.get("until"))
     if path == "phone":
         return phone.status()
     if path == "phone-ready":

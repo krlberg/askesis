@@ -21,7 +21,7 @@ def compile_app(src: Path, out: Path) -> None:
     _run(["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-target", TARGET, *sources, "-o", out])
 
 
-ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "cli.py", "ui.py", "appbuild.py")
+ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py")
 
 # The engine's launcher inside the app. It handles passwords, so it runs on Apple's Python in isolated mode: no
 # settings from the environment and no code from folders other apps can write to. (The puzzle solver, which never
@@ -67,7 +67,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         plist = {
             "CFBundleName": name, "CFBundleDisplayName": name,
             "CFBundleIdentifier": bundle_id, "CFBundleExecutable": "SocialLock",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "4",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.1", "CFBundleVersion": "5",
             "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHumanReadableCopyright": "Askesis: training attention by holding back.",
@@ -81,6 +81,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
             shutil.copy2(src.parent / f, engine / "sociallock" / f)
         (engine / "bin").mkdir()
         shutil.copy2(tle, engine / "bin/tle")
+        shutil.copy2(tle.with_name("askesis-tube"), engine / "bin/askesis-tube")
         compile_crypt(src, engine / "bin/askesis-crypt")
         (engine / "sociallock/app/Crypt").mkdir(parents=True)
         for f in ("VaultCrypto.swift", "Crypt/main.swift"):  # sources, for the recovery tool in the backups

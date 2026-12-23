@@ -20,7 +20,11 @@ struct RootView: View {
             } else {
                 VStack(spacing: 0) {
                     TopBar()
-                    if model.tab == "iphone" { PhoneView() } else { HomeView() }
+                    switch model.tab {
+                    case "iphone": PhoneView()
+                    case "mac": MacView()
+                    default: HomeView()
+                    }
                     ClipboardStatus()
                 }
                 .ignoresSafeArea(.container, edges: .top)
@@ -61,19 +65,20 @@ struct RootView: View {
     }
 }
 
-/// The top of the page: the two parts of the app, the one you're on underlined, and + to add something.
+/// The top of the page: the parts of the app, the one you're on underlined, and + to add something.
 struct TopBar: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         HStack(spacing: 26) {
             Spacer()
             tab("Passwords", "passwords")
+            tab("Mac", "mac")
             tab("iPhone", "iphone")
             Spacer()
         }
         .frame(height: 54)
         .overlay(alignment: .trailing) {
-            if model.tab != "iphone" {
+            if passwords {
                 Menu {
                     Button("Add Mailbox…") { model.addingMailbox = true }
                     Button("Add Account…") { model.addingAccount = true }
@@ -85,8 +90,10 @@ struct TopBar: View {
         }
     }
 
+    private var passwords: Bool { model.tab != "iphone" && model.tab != "mac" }
+
     private func tab(_ title: String, _ key: String) -> some View {
-        let on = model.tab == key || (key == "passwords" && model.tab != "iphone")
+        let on = model.tab == key || (key == "passwords" && passwords)
         return Button { model.tab = key } label: {
             Text(title).font(.hand(19)).foregroundStyle(on ? Ink.dark : Ink.soft)
                 .highlighted(on, seed: key.seed)

@@ -245,7 +245,7 @@ extension View {
 /// Every symbol in the app, as a few strokes in a 24 x 24 box.
 enum Mark: String {
     case envelope, cloud, at, chat, camera, briefcase, note, arrowUp, cross, person
-    case lock, key, plus, minus, dots, ok, warning, clipboard, phone, drive, calendar, touch, down, back, forward, paper, bullet, tick, circle
+    case lock, key, plus, minus, dots, ok, warning, clipboard, phone, laptop, drive, calendar, touch, down, back, forward, paper, bullet, tick, circle
 
     fileprivate typealias S = (curved: Bool, p: [Double])
     fileprivate static func ring(_ x: Double, _ y: Double, _ r: Double, _ ry: Double? = nil) -> S {
@@ -275,6 +275,7 @@ enum Mark: String {
         case .warning: return [(false, [12, 3, 21.6, 20, 2.4, 20.2, 12.4, 2.8]), (false, [12, 9, 12, 14.4]), Mark.ring(12, 17.2, 0.6)]
         case .clipboard: return [(false, [8, 5, 4.8, 5, 4.8, 21.2, 19.2, 21, 19.2, 5, 16, 5]), (false, [8.4, 3.4, 15.6, 3.2, 15.8, 6.8, 8.2, 7, 8.4, 3.2]), (false, [8, 11.6, 16, 11.4]), (false, [8, 15.6, 13.6, 15.4])]
         case .phone: return [(true, [8.6, 2.4, 12, 2.2, 15.6, 2.4, 17.4, 4.2, 17.6, 12, 17.4, 19.8, 15.6, 21.6, 12, 21.8, 8.4, 21.6, 6.6, 19.8, 6.4, 12, 6.6, 4.2, 9, 2.4]), (false, [10.4, 4.6, 13.6, 4.5]), (false, [10, 19.6, 14, 19.5])]
+        case .laptop: return [(false, [4.6, 4.6, 19.4, 4.5, 19.5, 16, 4.5, 16.1, 4.6, 4.3]), (false, [4.4, 16.2, 2, 19.6, 22, 19.5, 19.6, 16]), (false, [10, 17.8, 14, 17.7])]
         case .drive: return [(false, [5.6, 5, 18.4, 5, 21.2, 14, 21.2, 19.4, 2.8, 19.6, 2.8, 14, 5.8, 4.8]), (false, [2.8, 14, 21.2, 13.8]), Mark.ring(17.4, 16.8, 0.6)]
         case .calendar: return [(false, [3.4, 5.4, 20.6, 5.2, 20.8, 20.6, 3.2, 20.8, 3.4, 5]), (false, [3.4, 9.8, 20.6, 9.6]), (false, [8, 3, 8, 7]), (false, [16, 3, 16, 7]), (false, [8.4, 14.8, 11, 17.4, 15.8, 12.4])]
         case .touch: return [(true, [5, 15, 4.6, 9, 8, 4.4, 13, 3.4, 18, 6, 19.8, 11]), (true, [7.6, 18.4, 8, 11, 11, 7.6, 15, 8.6, 16.4, 13, 15.6, 19]), (true, [11, 21, 12, 16, 12, 11.8]), (true, [19.6, 14, 19, 18])]
@@ -579,9 +580,9 @@ struct PencilField: View {
             Text(title).font(.text(15)).accessibilityHidden(true)
             Group {
                 if secure {
-                    SecureField(title, text: $text, prompt: Text(prompt).foregroundStyle(Ink.hint))
+                    SecureField(title, text: $text, prompt: Text(" "))
                 } else {
-                    TextField(title, text: $text, prompt: Text(prompt).foregroundStyle(Ink.hint), axis: mono ? .vertical : .horizontal)
+                    TextField(title, text: $text, prompt: Text(" "), axis: mono ? .vertical : .horizontal)
                 }
             }
             .labelsHidden()
@@ -589,6 +590,10 @@ struct PencilField: View {
             .font(mono ? .system(size: 15, design: .monospaced) : .text(15))
             .autocorrectionDisabled()
             .focused($focused)
+            .accessibilityHint(prompt)
+            .overlay(alignment: .topLeading) {  // drawn here: macOS draws its own as dark as real text until you click in the field
+                if text.isEmpty { Text(prompt).font(mono ? .system(size: 15, design: .monospaced) : .text(15)).foregroundStyle(Ink.hint).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
+            }
             .padding(.bottom, 5)
             .background(alignment: .bottom) {
                 Rule(width: focused ? 2 : 1.1, seed: title.seed).fill(Ink.lead).frame(height: 4)
