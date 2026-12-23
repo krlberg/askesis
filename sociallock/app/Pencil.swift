@@ -352,10 +352,10 @@ struct PencilLabel: LabelStyle {
 }
 
 struct Portrait: View {
-    enum Item: String { case glasses = "Glasses", earphones = "Earphones" }
+    enum Item: String { case phone = "Phone", laptop = "Laptop" }
     var size: CGFloat  // his height, hat included
     var asleep = false
-    var wearing: Item?
+    var holding: Item?
     @ObservedObject private var him = Epictetus.shared
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var turn = 3   // 0 looks at you, 3 is how he sits, 4 looks away
@@ -364,12 +364,15 @@ struct Portrait: View {
     @State private var seen = false
     @State private var sneeze = 0  // 0...6
     @State private var sneezes = 0
+    @State private var tap = false  // which of his fingers are down
 
     var body: some View {
         Group {
             if let i = Epictetus.page(page) {
                 Image(nsImage: i).resizable().interpolation(.high)
-                    .overlay { if let w = wearing.flatMap({ Epictetus.page("\($0.rawValue)-\(head)") }) { Image(nsImage: w).resizable().interpolation(.high) } }
+                    .overlay(alignment: .top) {  // the laptop hangs a little below him
+                        if let h = holding.flatMap({ Epictetus.page($0.rawValue + ($0 == .laptop && tap ? "-typing" : "")) }) { Image(nsImage: h).resizable().interpolation(.high).aspectRatio(h.size, contentMode: .fill) }
+                    }
             } else {
                 MarkView(mark: .person, size: size * 0.6)
             }
@@ -379,6 +382,7 @@ struct Portrait: View {
         .onHover { seen = $0 }
         .overlay(alignment: .topLeading) { if !asleep { nose } }
         .task(id: [him.smiles, seen ? 1 : 0, asleep ? 1 : 0, sneezes]) { await live() }
+        .task { if holding == .laptop && !still { await type() } }
         .accessibilityHidden(true)
     }
 
@@ -389,9 +393,6 @@ struct Portrait: View {
         if smile > 0 { return "Face-smile\(smile)-eyes\(eyes)" }
         return "Face-turn\(turn)-eyes\(asleep ? 0 : eyes)"
     }
-
-    /// How he holds his head, for what he wears.
-    private var head: String { sneeze > 0 ? "sneeze\(sneeze)" : smile > 0 ? "turn3" : "turn\(turn)" }
 
     /// It's a button (or a click there would drag the window), and it moves when he turns.
     private var nose: some View {
@@ -408,6 +409,17 @@ struct Portrait: View {
             for (page, time) in [(1, 0.16), (2, 0.14), (3, 0.42), (4, 0.2), (5, 0.1), (6, 0.5)] { sneeze = page; await wait(time) }
             turn = 0; eyes = 2; smile = 0; sneeze = 0
             sneezes += 1  // back to normal
+        }
+    }
+
+    /// He writes a few words, thinks, and writes on.
+    private func type() async {
+        while !Task.isCancelled {
+            await wait(.random(in: 1.2...4))
+            for _ in 0..<Int.random(in: 8...26) where !Task.isCancelled && sneeze == 0 && (NSApp.isActive || isDemo) {
+                tap.toggle()
+                await wait(.random(in: 0.08...0.19))
+            }
         }
     }
 

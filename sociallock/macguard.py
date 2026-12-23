@@ -37,7 +37,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 ENV = os.environ.get
 LABEL = "local.askesis.guard"
 HOME = Path(ENV("ASKESIS_GUARD_HOME", "/Library/Application Support/Askesis"))
@@ -491,7 +491,7 @@ def reset_browsers() -> None:
         return
     for pid in browser_connections():
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGKILL)  # Safari's part ignores a polite SIGTERM; both kinds are made to be restarted
         except OSError:
             pass
 

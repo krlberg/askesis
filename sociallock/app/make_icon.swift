@@ -1,8 +1,8 @@
 // Draws the Askesis icon into an .iconset folder: a pencil drawing of Epictetus, who taught askesis (training), on a
 // white paper tile (Apple's icon grid). An original drawing, stroke by stroke; the same every time it's built.
 // Usage: make_icon <out.iconset> [folder]   (the folder gets Portrait.png, the drawing alone, and Face-*.png, the
-// same drawing in other poses, so that in the app he can blink, turn his head and smile; Glasses-*.png and
-// Earphones-*.png are laid over those)
+// same drawing in other poses, so that in the app he can blink, turn his head and smile; Phone.png and
+// Laptop*.png are laid over those)
 import Cocoa
 
 func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
@@ -366,51 +366,131 @@ func portrait(_ p: Pencil, small: Bool, pose: Pose = Pose()) {
     }
 }
 
-/// What he wears in the other tabs. It's drawn on its own, to lay over any face with the same turn of the head.
-enum Item: String { case glasses = "Glasses", earphones = "Earphones" }
+/// What he holds in the other tabs. It's drawn on its own, to lay over any face: only his head ever moves.
+enum Item: String { case phone = "Phone", laptop = "Laptop", typing = "Laptop-typing" }
 
-func wearing(_ p: Pencil, _ item: Item, pose: Pose) {
-    p.dice = Dice(s: 90); p.turn = pose.turn; p.nod = pose.nod; p.ball = 215
-    func fill(_ line: [P], _ white: CGFloat) {
-        let path = CGMutablePath(); path.addLines(between: line); path.closeSubpath()
+func holding(_ p: Pencil, _ item: Item) {
+    p.dice = Dice(s: 90)
+    func fill(_ line: [P], _ white: CGFloat = 1) {
+        let path = CGMutablePath(); path.addLines(between: line.map(p.turned)); path.closeSubpath()
         p.ctx.addPath(path); p.ctx.setFillColor(rgb(0xFFFFFF, white)); p.ctx.fillPath()
     }
+    func ring(_ c: P, _ rx: CGFloat, _ ry: CGFloat, from: CGFloat = 0) -> [P] {
+        (0...32).map { let a = CGFloat($0) / 32 * 2 * .pi + from; return P(x: c.x + cos(a) * rx, y: c.y + sin(a) * ry) }
+    }
+    func box(_ r: CGRect, _ radius: CGFloat) -> [P] {
+        var line: [P] = []
+        for (x, y, a) in [(r.maxX - radius, r.minY + radius, -0.5), (r.maxX - radius, r.maxY - radius, 0), (r.minX + radius, r.maxY - radius, 0.5), (r.minX + radius, r.minY + radius, 1)] as [(CGFloat, CGFloat, CGFloat)] {
+            for k in 0...6 { let w = (a + CGFloat(k) / 12) * .pi; line.append(P(x: x + cos(w) * radius, y: y + sin(w) * radius)) }
+        }
+        line.append(line[0])
+        var out: [P] = []
+        for i in 1..<line.count { out += curve([line[i - 1], line[i]], steps: 6) }
+        return out
+    }
+    func outline(_ line: [P], width: CGFloat = 7, dark: CGFloat = 0.95) {
+        p.stroke(line, width: width, dark: dark, wobble: 0.7, taper: false)
+        p.stroke(line, width: width * 0.55, dark: dark * 0.6, wobble: 2.4)
+    }
+    /// A finger lying over the edge, from the hand to its tip.
+    func finger(_ a: P, _ b: P, _ w: CGFloat) {
+        let l = hypot(b.x - a.x, b.y - a.y), u = P(x: (b.x - a.x) / l, y: (b.y - a.y) / l), r = w / 2
+        func at(_ t: CGFloat, _ side: CGFloat) -> P { P(x: a.x + u.x * t - u.y * side, y: a.y + u.y * t + u.x * side) }
+        let line = curve([at(0, -r), at(l * 0.45, -r * 1.06), at(l - r * 0.9, -r * 0.94), at(l - r * 0.15, -r * 0.5), at(l, 0), at(l - r * 0.15, r * 0.5), at(l - r * 0.9, r * 0.94), at(l * 0.45, r * 1.06), at(0, r)], steps: 6)
+        fill(line)
+        outline(line, width: 5.5)
+        p.stroke(curve([at(l * 0.5, -r * 0.5), at(l * 0.53, 0), at(l * 0.5, r * 0.45)]), width: 3, dark: 0.45)  // the joint
+        p.stroke(curve([at(l * 0.12, r * 0.62), at(l * 0.5, r * 0.7), at(l * 0.85, r * 0.6)]), width: 3.4, dark: 0.35)  // its shaded side
+    }
+    /// A curled finger, from the knuckle to its tip.
+    func bent(_ v: [P], _ w: CGFloat) {
+        let c = curve(v, steps: 8), r = w / 2
+        var left: [P] = [], right: [P] = []
+        for i in c.indices {
+            let a = c[max(i - 1, 0)], b = c[min(i + 1, c.count - 1)], l = max(1, hypot(b.x - a.x, b.y - a.y)), n = P(x: -(b.y - a.y) / l, y: (b.x - a.x) / l)
+            left.append(P(x: c[i].x + n.x * r, y: c[i].y + n.y * r)); right.append(P(x: c[i].x - n.x * r, y: c[i].y - n.y * r))
+        }
+        let a = c[c.count - 2], b = c[c.count - 1], l = max(1, hypot(b.x - a.x, b.y - a.y))
+        let line = left + [P(x: b.x + (b.x - a.x) / l * r * 0.8, y: b.y + (b.y - a.y) / l * r * 0.8)] + right.reversed()
+        fill(line)
+        outline(line, width: 5)
+    }
+    func apple(_ c: P, _ r: CGFloat) {
+        let line = curve([P(x: c.x, y: c.y - r * 0.62), P(x: c.x + r * 0.5, y: c.y - r * 0.86), P(x: c.x + r * 0.98, y: c.y - r * 0.2), P(x: c.x + r * 0.62, y: c.y + r * 0.82), P(x: c.x, y: c.y + r * 0.78),
+                          P(x: c.x - r * 0.62, y: c.y + r * 0.82), P(x: c.x - r * 0.98, y: c.y - r * 0.2), P(x: c.x - r * 0.5, y: c.y - r * 0.86), P(x: c.x, y: c.y - r * 0.62)], steps: 8)
+        outline(line, width: 5.5, dark: 0.9)
+        p.hatch(line.flatMap { [$0.x, $0.y] }, angle: 2.1, gap: 8, dark: 0.6)
+        p.contour([c.x + r * 0.02, c.y - r * 0.7, c.x + r * 0.12, c.y - r * 1.1, c.x + r * 0.42, c.y - r * 1.36], width: 5, dark: 0.85, passes: 2)
+    }
     switch item {
-    case .glasses:
-        p.lift = 26
-        func rim(_ c: P, _ rx: CGFloat, _ ry: CGFloat) {
-            let ring = (0...48).map { i -> P in let a = CGFloat(i) / 48 * 2 * .pi + 2.4; return P(x: c.x + cos(a) * rx, y: c.y + sin(a) * ry) }
-            fill(ring.map(p.turned), 0.3)
-            p.stroke(ring, width: 8.5, dark: 0.95, wobble: 0.8, taper: false)
-            p.stroke(ring, width: 5, dark: 0.7, wobble: 2.6)
-            let shine = [P(x: c.x - rx * 0.52, y: c.y + ry * 0.1), P(x: c.x - rx * 0.1, y: c.y - ry * 0.56)]  // a glint on the glass
-            p.stroke(curve(shine), width: 3, dark: 0.4)
+    case .phone:  // up in his hand, its back to us
+        let arm = pts([742, 800, 736, 880, 716, 1010, 838, 1010, 852, 900, 850, 800])
+        fill(arm)
+        p.contour([740, 806, 736, 880, 716, 1010], width: 5.5, dark: 0.85)
+        p.contour([852, 780, 856, 850, 850, 920, 832, 1010], width: 5.5, dark: 0.85)
+        p.hatch([740, 806, 736, 880, 716, 1010, 772, 1010, 784, 900, 780, 816], angle: 2.1, gap: 11, dark: 0.42)
+        p.loose = CGAffineTransform(translationX: 756, y: 690).rotated(by: 0.1).translatedBy(x: -756, y: -690)
+        fill(ring(P(x: 822, y: 742), 32, 70))  // the hand behind it
+        outline(Array(ring(P(x: 822, y: 742), 32, 70, from: -1.7)[0...20]), width: 5.5)
+        let body = box(CGRect(x: 690, y: 540, width: 126, height: 262), 25)
+        fill(body)
+        p.hatch([692, 560, 730, 542, 722, 690, 706, 800, 692, 790], angle: 1.9, gap: 10, dark: 0.35)
+        outline(body, width: 8)
+        let bump = box(CGRect(x: 702, y: 552, width: 62, height: 62), 17)
+        fill(bump); outline(bump, width: 5)
+        for c in [P(x: 720, y: 570), P(x: 720, y: 597), P(x: 746, y: 583)] {
+            outline(ring(c, 9.5, 9.5), width: 5, dark: 0.98)
+            p.stroke(ring(c, 3.5, 3.5), width: 5, dark: 0.9, wobble: 0.3, taper: false)
         }
-        rim(P(x: 506, y: 472), 61, 56)
-        rim(P(x: 634, y: 467), 38, 52)
-        p.contour([566, 462, 580, 447, 596, 458], width: 7.5, dark: 0.92)  // over the nose
-        p.lift = 0
-        p.contour([447, 458, 416, 450, 384, 448, 362, 454], width: 7.5, dark: 0.92)  // to the ear
-    case .earphones:
-        let ear = p.turned(P(x: 362, y: 494)), below = p.turned(P(x: 357, y: 562))
-        p.turn = 0; p.nod = 0; p.lift = 0
-        func cord(_ v: [P]) {  // white, with a pencil line on both sides
-            let c = curve(v, steps: 20)
-            for (w, shade) in [(24, 0x1C1C1E), (14, 0xFFFFFF)] as [(CGFloat, UInt32)] {
-                let path = CGMutablePath(); path.addLines(between: c)
-                p.ctx.addPath(path); p.ctx.setLineCap(.butt); p.ctx.setLineJoin(.round); p.ctx.setLineWidth(w); p.ctx.setStrokeColor(rgb(shade, shade == 0xFFFFFF ? 1 : 0.88)); p.ctx.strokePath()
-            }
+        for (k, tip) in [714, 706, 710, 722].enumerated() {
+            let y = 698 + CGFloat(k) * 31
+            finger(P(x: 832, y: y + 10), P(x: CGFloat(tip), y: y - 6), 31)
         }
-        let join = P(x: 452, y: 884)
-        cord([P(x: 634, y: 806), P(x: 588, y: 838), P(x: 506, y: 852), join])  // the other one, from behind the beard
-        cord([ear, below, P(x: 338, y: 660), P(x: 348, y: 770), P(x: 398, y: 846), join, P(x: 470, y: 940), P(x: 462, y: 1010)])
-        let bud = (0...40).map { i -> P in let a = CGFloat(i) / 40 * 2 * .pi; return P(x: ear.x + cos(a) * 33, y: ear.y + sin(a) * 36) }
-        fill(bud, 1)
-        p.stroke(bud, width: 9, dark: 0.98, wobble: 0.6, taper: false)
-        p.stroke(bud.map { P(x: ear.x + ($0.x - ear.x) * 0.45, y: ear.y + ($0.y - ear.y) * 0.45) }, width: 6, dark: 0.85, wobble: 0.6, taper: false)
-        let knot = (0...24).map { i -> P in let a = CGFloat(i) / 24 * 2 * .pi; return P(x: join.x + cos(a) * 15, y: join.y + sin(a) * 20) }
-        fill(knot, 1)
-        p.stroke(knot, width: 6, dark: 0.95, wobble: 0.5, taper: false)
+        p.loose = .identity
+    case .laptop, .typing:  // open in front of him, and he's at work on it; the second page is the same with other fingers down
+        let deck = pts([420, 1036, 206, 984, 220, 966, 560, 918, 600, 990])
+        fill(deck)
+        p.contour([420, 1037, 312, 1012, 206, 984], width: 6.5, dark: 0.92)
+        p.contour([420, 1024, 312, 999, 212, 973], width: 4, dark: 0.7, passes: 2)
+        p.contour([212, 972, 330, 952, 460, 932], width: 5, dark: 0.8, passes: 2)
+        for k in 0..<4 {  // keys
+            let y = CGFloat(k) * 15
+            p.stroke(curve([P(x: 300 + CGFloat(k) * 30, y: 968 + y), P(x: 448, y: 944 + y * 1.35)]), width: 3.4, dark: 0.5, wobble: 0.8, taper: false)
+        }
+        // the forearm, out of the cloak
+        fill(pts([226, 930, 300, 914, 362, 902, 372, 962, 300, 998, 236, 1024]))
+        p.contour([228, 932, 300, 914, 356, 902], width: 6, dark: 0.9)
+        p.contour([238, 1022, 300, 998, 358, 966], width: 6, dark: 0.9)
+        p.hatch([240, 986, 310, 962, 362, 940, 366, 964, 300, 998, 238, 1022], angle: 2.3, gap: 9, dark: 0.45)
+        // the hand, over the keys
+        let hand = ring(P(x: 366, y: 926), 36, 31)
+        fill(hand)
+        outline(Array(hand[17...31]), width: 5.5); outline(Array(hand[4...12]), width: 5.5)
+        for k in 0..<4 {
+            let n = CGFloat(k), up: CGFloat = (k % 2 == 0) == (item == .typing) ? 13 : 0
+            bent([P(x: 386 - n * 5, y: 908 + n * 10), P(x: 418 - n * 7, y: 904 + n * 13 - up * 0.7), P(x: 432 - n * 9, y: 946 + n * 15 - up)], 21)
+        }
+        // the cloak over his elbow
+        let cloak: [CGFloat] = [128, 872, 190, 838, 226, 880, 246, 940, 252, 1000, 232, 1048, 160, 1056, 112, 1020, 106, 940]
+        fill(curve(pts(cloak + cloak.prefix(2))))
+        p.contour([196, 806, 148, 846, 114, 914, 104, 980, 116, 1052], width: 5.5, dark: 0.85)
+        p.contour([206, 850, 236, 908, 252, 968, 248, 1018, 226, 1050], width: 6.5, dark: 0.92)
+        p.contour([176, 838, 206, 910, 214, 980, 198, 1050], width: 4.5, dark: 0.65, passes: 2)
+        p.contour([146, 862, 160, 930, 162, 990, 150, 1050], width: 4.5, dark: 0.55, passes: 2)
+        p.hatch([190, 846, 236, 908, 250, 980, 230, 1048, 196, 1050, 214, 970], angle: 2.1, gap: 10, dark: 0.45)
+        p.hatch([118, 916, 160, 900, 162, 1000, 150, 1052, 112, 1040], angle: 1.0, gap: 14, dark: 0.3)
+        // the screen, its back to us
+        p.loose = CGAffineTransform(a: 340 / 446, b: -38 / 446, c: -46 / 296, d: 272 / 296, tx: 470, ty: 766)
+        let lid = box(CGRect(x: 0, y: 0, width: 446, height: 296), 24)
+        fill(lid)
+        p.hatch([4, 30, 110, 4, 90, 140, 40, 292, 4, 280], angle: 1.9, gap: 13, dark: 0.32)
+        p.hatch([4, 180, 60, 190, 130, 292, 6, 292], angle: 1.1, gap: 15, dark: 0.22)
+        p.hatch([380, 4, 442, 8, 442, 120], angle: 2.0, gap: 14, dark: 0.2)
+        outline(lid, width: 8)
+        apple(P(x: 226, y: 146), 40)
+        p.loose = .identity
+        p.contour([420, 1044, 590, 1026, 764, 1006], width: 5, dark: 0.75, passes: 2)  // the hinge side of the bottom half
+        p.contour([764, 1006, 768, 998], width: 5, dark: 0.75, passes: 1)
     }
 }
 
@@ -425,20 +505,21 @@ func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose(), only item: Item? = n
     if let tile { ctx.addPath(tile); ctx.clip() }
     let zoom: CGFloat = small ? 1.04 : tile == nil ? 0.9 : 0.87
     ctx.translateBy(x: 512, y: 512); ctx.scaleBy(x: zoom, y: zoom); ctx.translateBy(x: small ? -478 : -482, y: small ? -432 : tile == nil ? -492 : -485)
-    if let item { wearing(Pencil(ctx, bold: 1), item, pose: pose) } else {
+    if let item { holding(Pencil(ctx, bold: 1), item) } else {
         portrait(Pencil(ctx, bold: small ? 2.3 : px <= 64 ? 1.45 : px <= 128 ? 1.2 : 1), small: small, pose: pose)
     }
     if px >= 256, let d = ctx.data?.bindMemory(to: UInt8.self, capacity: size * size * 4) {
         var dice = Dice(s: 50)
         for i in 0..<(size * size) {
             let keep = 1 - pow(dice.next(), 2) * 0.62
-            for c in 0..<4 { d[i * 4 + c] = UInt8(CGFloat(d[i * 4 + c]) * keep) }
+            let paper = item == nil ? 0 : CGFloat(d[i * 4 + 3]) * (1 - keep)  // you can't look through what he holds
+            for c in 0..<(item == nil ? 4 : 3) { d[i * 4 + c] = UInt8(CGFloat(d[i * 4 + c]) * keep + paper) }
         }
     }
     if tile == nil {  // on its own, the drawing fades out at the bottom, like an unfinished sketch
         ctx.setBlendMode(.destinationIn)
         let fade = CGGradient(colorsSpace: cs, colors: [rgb(0, 1), rgb(0, 1), rgb(0, 0)] as CFArray, locations: [0, 0.72, 1])!
-        ctx.drawLinearGradient(fade, start: CGPoint(x: 462, y: 150), end: CGPoint(x: 462, y: 975), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        ctx.drawLinearGradient(fade, start: CGPoint(x: 462, y: item == nil ? 150 : item == .phone ? 700 : 990), end: CGPoint(x: 462, y: item == nil || item == .phone ? 975 : 1062), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     }
     return ctx.makeImage()
 }
@@ -494,23 +575,18 @@ if CommandLine.arguments.count > 2 {
     let folder = URL(fileURLWithPath: CommandLine.arguments[2])
     func save(_ name: String, _ px: Int, _ pose: Pose, _ item: Item?) {
         let u = CGFloat(px) / 1024
-        guard let d = drawing(px, tile: nil, pose: pose, only: item)?.cropping(to: CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: (876 * u).rounded())) else { return }
+        guard let d = drawing(px, tile: nil, pose: pose, only: item)?.cropping(to: CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: ((item == nil || item == .phone ? 876 : 946) * u).rounded())) else { return }  // the laptop hangs a little lower
         try? NSBitmapImageRep(cgImage: d).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
     }
-    var faces: [(String, Int, Pose, Item?)] = [("Portrait", 1100, Pose(), nil)]
-    let items: [Item] = [.glasses, .earphones]
+    var faces: [(String, Int, Pose, Item?)] = [("Portrait", 1100, Pose(), nil), ("Phone", 600, Pose(), .phone), ("Laptop", 600, Pose(), .laptop), ("Laptop-typing", 600, Pose(), .typing)]
     for (e, eyes) in [0, 0.45, 1].enumerated() {
         for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("Face-turn\(t)-eyes\(e)", 600, Pose(turn: turn, eyes: eyes), nil)) }
         for (m, smile) in [0.5, 1].enumerated() { faces.append(("Face-smile\(m + 1)-eyes\(e)", 600, Pose(eyes: eyes, smile: smile), nil)) }
     }
-    for item in items { for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("\(item.rawValue)-turn\(t)", 600, Pose(turn: turn), item)) } }
     for (n, pose) in [
         Pose(turn: -0.42, eyes: 0.45, nod: -0.03, mouth: 0.2, brow: -5), Pose(turn: -0.42, eyes: 0, nod: -0.08, mouth: 0.7, brow: -9),
         Pose(turn: -0.42, eyes: 0, nod: -0.11, mouth: 1, brow: -12), Pose(turn: -0.42, eyes: 0, nod: 0.1, mouth: 0.5, brow: 9, hat: 1, askew: -0.14, spray: true),
         Pose(turn: -0.42, eyes: 0, nod: 0.06, mouth: 0.1, brow: 6, hat: 0.4, askew: 0.1), Pose(turn: -0.42, eyes: 0.45, nod: 0.02, askew: 0.05),
-    ].enumerated() {
-        faces.append(("Face-sneeze\(n + 1)", 600, pose, nil))
-        for item in items { faces.append(("\(item.rawValue)-sneeze\(n + 1)", 600, pose, item)) }
-    }
+    ].enumerated() { faces.append(("Face-sneeze\(n + 1)", 600, pose, nil)) }
     DispatchQueue.concurrentPerform(iterations: faces.count) { save(faces[$0].0, faces[$0].1, faces[$0].2, faces[$0].3) }
 }

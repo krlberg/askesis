@@ -156,15 +156,15 @@ struct HomeView: View {
     }
 }
 
-/// The top of a tab: the man who taught it, with something of that tab on him, its name, and one line about it.
+/// The top of a tab: the man who taught it, with what that tab is about in his hands, its name, and one line about it.
 struct TabHeader: View {
     let title: String
     let text: String
-    var wearing: Portrait.Item?
+    var holding: Portrait.Item?
 
     var body: some View {
         HStack(alignment: .center, spacing: 18) {
-            Portrait(size: 188, wearing: wearing)
+            Portrait(size: 188, holding: holding)
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.hand(42))
                 Text(text)

@@ -178,7 +178,7 @@ struct MacView: View {
     var body: some View {
         Form {
             if let s = model.mac {
-                Section { TabHeader(title: "Mac", text: "Lock apps, websites and parts of YouTube until a time you choose.", wearing: .glasses) }
+                Section { TabHeader(title: "Mac", text: "Lock apps, websites and parts of YouTube until a time you choose.", holding: .laptop) }
                 if !s.service || s.outdated { setup(s) } else if !model.macTrusted, s.profiles.contains(where: \.filters) { trust }
                 Section("Profiles") {
                     ForEach(s.profiles) { row($0, s) }

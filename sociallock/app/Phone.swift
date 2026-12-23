@@ -41,7 +41,7 @@ struct PhoneView: View {
     var body: some View {
         Form {
             if let s = model.phone {
-                Section { TabHeader(title: "iPhone", text: "Lock apps and websites until a time you choose.", wearing: .earphones) }
+                Section { TabHeader(title: "iPhone", text: "Lock apps and websites until a time you choose.", holding: .phone) }
                 if !s.ready {
                     setup
                 } else {
