@@ -70,7 +70,6 @@ private struct Page: ViewModifier {
     @EnvironmentObject var model: AppModel
     func body(content: Content) -> some View {
         content
-            .overlay { if model.unlocked && model.main.exists { MarginNotes() } }
             .onPaper(folded: true)
             .environment(\.paperTab, model.tab)  // after the paper: it reads these too
             .environment(\.lockProgress, model.lockProgress)

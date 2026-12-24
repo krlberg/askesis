@@ -68,7 +68,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         plist = {
             "CFBundleName": name, "CFBundleDisplayName": name,
             "CFBundleIdentifier": bundle_id, "CFBundleExecutable": "SocialLock",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.13", "CFBundleVersion": "19",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.14", "CFBundleVersion": "20",
             "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHumanReadableCopyright": "Askesis: training attention by holding back.",

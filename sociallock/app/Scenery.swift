@@ -74,66 +74,6 @@ struct Paper: View {
     }
 }
 
-/// Click a doodle in the margin and he has something to say. Over the page: a list would keep the clicks from the paper.
-struct MarginNotes: View {
-    @State private var note: String?
-
-    var body: some View {
-        DoodleHotspots { n in withAnimation(.easeOut(duration: 0.25)) { note = n } }
-            .overlay(alignment: .bottom) {
-                if let note {
-                    Text(note)
-                        .font(.hand(15)).foregroundStyle(Ink.dark).multilineTextAlignment(.center)
-                        .padding(.horizontal, 16).padding(.vertical, 9)
-                        .background { RoundedRectangle(cornerRadius: 10).fill(PaperMood.now.opacity(0.94)) }
-                        .padding(.horizontal, 40).padding(.bottom, 14)
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
-                }
-            }
-            .task(id: note) {
-                guard note != nil else { return }
-                try? await Task.sleep(for: .seconds(4.5))
-                if !Task.isCancelled { withAnimation(.easeOut(duration: 0.4)) { note = nil } }
-            }
-            .ignoresSafeArea().accessibilityHidden(true)
-    }
-}
-
-/// Tiny invisible click targets strictly over the outer margin doodles (never touches form controls).
-private struct DoodleHotspots: View {
-    let pick: (String) -> Void
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
-            ZStack {
-                if h > 260 {
-                    spot("“First say to yourself what you would be.”", x: w - 16, y: 136)
-                }
-                if h > 420 {
-                    spot("“If a man knows not to which port he sails, no wind is favorable.”", x: w - 15, y: h * 0.56)
-                }
-                if h > 520 {
-                    spot("“No great thing is created suddenly.”", x: w - 15, y: h * 0.72)
-                }
-                if h > 360 {
-                    spot("“Time is what we want most, yet spend worst.”", x: 14, y: h * 0.36)
-                }
-                if h > 480 {
-                    spot("“Tie yourself to the mast while your head is clear.”", x: 14, y: h - 94)
-                }
-            }
-        }
-    }
-
-    private func spot(_ quote: String, x: CGFloat, y: CGFloat) -> some View {
-        Button { pick(quote) } label: { Color.clear.frame(width: 24, height: 28).contentShape(Rectangle()) }
-            .buttonStyle(.plain).focusable(false)
-            .position(x: x, y: y)
-    }
-}
-
 /// Everything on the paper that stays put, in one drawing: each one more would take as much memory as the whole window.
 private struct Sheet: View, Equatable {
     let folded: Bool
