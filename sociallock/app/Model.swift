@@ -43,20 +43,15 @@ final class AppModel: ObservableObject {
     @Published var sealingSaved: String?
     static let tabs = ["passwords", "mac", "iphone", "ipad"]
     @Published var tab = "passwords"
-    @Published var tabDirection = 1  // 1 forward, -1 backward (for page-turn transition)
 
     func selectTab(_ key: String) {
         guard unlocked, main.exists, Self.tabs.contains(key), key != tab else { return }
-        let oldIndex = Self.tabs.firstIndex(of: tab) ?? 0
-        let newIndex = Self.tabs.firstIndex(of: key) ?? 0
-        tabDirection = newIndex >= oldIndex ? 1 : -1
         tab = key
     }
 
     func stepTab(_ delta: Int) {
         guard unlocked, main.exists else { return }
         let i = Self.tabs.firstIndex(of: tab) ?? 0
-        tabDirection = delta >= 0 ? 1 : -1
         tab = Self.tabs[(i + delta + Self.tabs.count) % Self.tabs.count]
     }
 

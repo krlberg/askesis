@@ -6,7 +6,6 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
-    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         Group {
@@ -21,23 +20,8 @@ struct RootView: View {
             } else {
                 VStack(spacing: 0) {
                     TopBar()
-                    ZStack {
-                        Group {
-                            switch model.tab {
-                            case "iphone": PhoneView(device: .iphone)
-                            case "ipad": PhoneView(device: .ipad)
-                            case "mac": MacView()
-                            default: HomeView()
-                            }
-                        }
+                    TabContentView(tab: model.tab)
                         .id(model.tab)
-                        .transition(still ? .identity : .asymmetric(
-                            insertion: .opacity.combined(with: .offset(x: CGFloat(model.tabDirection) * 26)),
-                            removal: .opacity.combined(with: .offset(x: CGFloat(-model.tabDirection) * 20))
-                        ))
-                    }
-                    .clipped()
-                    .animation(still ? nil : .smooth(duration: 0.28), value: model.tab)
                     ClipboardStatus()
                 }
                 .ignoresSafeArea(.container, edges: .top)
@@ -80,6 +64,29 @@ struct RootView: View {
             Text("The list starts empty. Nothing is deleted: sealed passwords move to an archive and still open on their dates.")
         }
 
+    }
+}
+
+/// Renders the active tab with a gentle fade-in on appearance (zero scrollview overlap glitches).
+private struct TabContentView: View {
+    let tab: String
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var shown = false
+
+    var body: some View {
+        Group {
+            switch tab {
+            case "iphone": PhoneView(device: .iphone)
+            case "ipad": PhoneView(device: .ipad)
+            case "mac": MacView()
+            default: HomeView()
+            }
+        }
+        .opacity(still || shown ? 1 : 0)
+        .onAppear {
+            guard !still else { shown = true; return }
+            withAnimation(.easeOut(duration: 0.16)) { shown = true }
+        }
     }
 }
 
@@ -883,64 +890,28 @@ struct IconPickerButton: View {
     }
 }
 
-/// Popover for choosing an emoji or hand-drawn pencil mark as a website's icon.
+/// Popover for choosing a hand-drawn pencil mark and its coloured-pencil swatch.
 private struct IconPickerPopover: View {
     @Binding var icon: String
     let pencil: UInt32
     let dismiss: () -> Void
-    @State private var tab = "emoji"
-    @State private var search = ""
-
-    private static let emojiList: [(String, String)] = [
-        ("🌐", "web website internet globe"), ("💬", "chat message forum discord"), ("📱", "phone app mobile social"),
-        ("📺", "tv video stream youtube"), ("🎬", "movie film cinema netflix"), ("🎮", "game gaming twitch"),
-        ("🎧", "music audio podcast spotify"), ("🎵", "music song note tiktok"), ("📷", "camera photo instagram"),
-        ("🎥", "video camera vlog record"), ("📰", "news article blog paper"), ("📚", "books read study library"),
-        ("📝", "note write blog notion"), ("🧠", "mind learn think study"), ("💡", "idea light tip"),
-        ("🎓", "school university course"), ("💼", "work job linkedin career"), ("💻", "code laptop dev tech"),
-        ("🛠️", "tools build dev settings"), ("🤖", "ai bot tech"), ("✉️", "mail email inbox"),
-        ("📧", "email message mail"), ("🔔", "alerts notifications"), ("🗓️", "calendar date schedule"),
-        ("⏰", "clock timer alarm"), ("🛒", "shop store amazon buy"), ("🛍️", "shopping bags retail"),
-        ("💳", "card bank pay finance"), ("💰", "money finance crypto"), ("🏦", "bank money finance"),
-        ("📈", "stocks invest chart"), ("✈️", "travel flight trip"), ("🏠", "home house rent"),
-        ("🚗", "car drive auto"), ("🍔", "food eat restaurant"), ("☕", "coffee cafe tea"),
-        ("🏋️", "gym fitness workout"), ("🧘", "calm focus meditate"), ("🌿", "nature calm green"),
-        ("🔥", "hot trend fire"), ("⭐", "star favorite"), ("❤️", "heart love dating"),
-        ("🎯", "focus goal target"), ("🎨", "art design draw"), ("🧩", "puzzle game"),
-        ("🔒", "lock private secret"), ("🔑", "key password login"), ("🛡️", "shield security protect"),
-        ("📌", "pin bookmark save"), ("🏷️", "tag label price"), ("📦", "box package delivery"),
-        ("🚀", "rocket launch startup"), ("⚡", "fast energy"), ("🌙", "night dark sleep"),
-        ("☀️", "sun day morning"), ("☁️", "cloud storage backup"), ("📁", "folder files"),
-        ("🗂️", "archive files organize"), ("🔍", "search find"), ("🧭", "compass explore maps"),
-        ("🗺️", "map travel places"), ("📣", "megaphone social post"), ("👥", "group community forum"),
-        ("🗣️", "speak voice podcast"), ("🧵", "threads text social"), ("🐦", "bird twitter x social"),
-        ("👻", "ghost snapchat social"), ("🦋", "butterfly bluesky social"), ("🎲", "dice game chance"),
-        ("🏆", "trophy award sport"), ("⚽", "sport soccer football"), ("🏀", "sport basketball"),
-        ("🎸", "guitar music band"), ("📸", "photo camera pics"), ("🧾", "receipt bill tax"),
-    ]
 
     private static let drawnMarks: [Mark] = [
-        .chat, .camera, .briefcase, .note, .arrowUp, .cross, .envelope, .cloud, .at,
-        .person, .lock, .key, .clock, .calendar, .paper, .drive, .clipboard, .ok, .circle,
+        .globe, .chat, .camera, .briefcase, .note, .arrowUp, .cross, .envelope,
+        .cloud, .at, .person, .lock, .key, .clock, .calendar, .paper,
+        .drive, .clipboard, .book, .star, .heart, .bolt, .play, .bell,
+        .home, .bag, .tag, .bookmark, .compass, .flame, .cup, .ok, .circle,
     ]
 
-    private var filteredEmojis: [String] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return Self.emojiList.map(\.0) }
-        return Self.emojiList.filter { $0.1.contains(q) || $0.0.contains(q) }.map(\.0)
-    }
-
-    private var customCandidate: String? {
-        let s = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty, s.count <= 2, s.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value > 0x2000 }) else { return nil }
-        return s
-    }
+    private var current: (mark: Mark?, color: UInt32?, emoji: String?) { Platform.parseIcon(icon) }
+    private var activeColor: UInt32 { current.color ?? pencil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                tabButton("Emoji", "emoji")
-                tabButton("Drawn", "drawn")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Icon & Colour")
+                    .font(.hand(16))
+                    .foregroundStyle(Ink.dark)
                 Spacer()
                 if !icon.isEmpty {
                     Button("Default") { icon = ""; dismiss() }
@@ -950,67 +921,55 @@ private struct IconPickerPopover: View {
                 }
             }
 
-            if tab == "emoji" {
-                HStack(spacing: 6) {
-                    TextField("Search or paste emoji…", text: $search)
-                        .textFieldStyle(.plain)
-                        .font(.text(13.5))
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.05)))
-                    if let custom = customCandidate {
-                        Button("Use \(custom)") { icon = custom; dismiss() }
-                            .controlSize(.small)
-                    }
-                }
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(32), spacing: 4), count: 7), spacing: 4) {
-                        ForEach(filteredEmojis, id: \.self) { emoji in
-                            Button { icon = emoji; dismiss() } label: {
-                                Text(emoji)
-                                    .font(.system(size: 20))
-                                    .frame(width: 32, height: 32)
-                                    .background(RoundedRectangle(cornerRadius: 6).fill(icon == emoji ? Color.black.opacity(0.1) : Color.clear))
+            // Colour swatches
+            HStack(spacing: 7) {
+                ForEach(Platform.iconPalette, id: \.1) { name, hex in
+                    let selected = current.color == hex || (current.color == nil && pencil == hex)
+                    Button {
+                        icon = Platform.encodeIcon(mark: current.mark, color: hex)
+                    } label: {
+                        Circle()
+                            .fill(Color(hex: hex))
+                            .frame(width: 20, height: 20)
+                            .overlay {
+                                if selected {
+                                    Circle()
+                                        .strokeBorder(Ink.dark, lineWidth: 1.8)
+                                        .padding(-2.5)
+                                }
                             }
-                            .buttonStyle(.plain)
-                        }
+                            .contentShape(Circle().inset(by: -3))
                     }
-                    .padding(.vertical, 2)
+                    .buttonStyle(.plain)
+                    .help(name)
+                    .accessibilityLabel(name)
                 }
-                .frame(height: 190)
-                Text("Tip: press Control+Command+Space for any emoji.")
-                    .font(.text(11))
-                    .foregroundStyle(Ink.hint)
-            } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(38), spacing: 6), count: 6), spacing: 8) {
-                    ForEach(Self.drawnMarks, id: \.self) { mark in
-                        let value = "mark:\(mark.rawValue)"
-                        Button { icon = value; dismiss() } label: {
-                            MarkView(mark: mark, size: 22, colour: pencil)
-                                .frame(width: 36, height: 36)
-                                .background(RoundedRectangle(cornerRadius: 7).fill(icon == value ? Color.black.opacity(0.1) : Color.clear))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(mark.rawValue)
+            }
+
+            Rule(width: 1, seed: 55).fill(Ink.paleLead).frame(height: 3)
+
+            // Hand-drawn symbols grid
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(36), spacing: 6), count: 7), spacing: 8) {
+                ForEach(Self.drawnMarks, id: \.self) { mark in
+                    let selected = current.mark == mark
+                    Button {
+                        icon = Platform.encodeIcon(mark: mark, color: current.color)
+                        dismiss()
+                    } label: {
+                        MarkView(mark: mark, size: 22, colour: activeColor)
+                            .frame(width: 34, height: 34)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Color.black.opacity(0.1) : Color.clear))
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .help(mark.rawValue.capitalized)
+                    .accessibilityLabel(mark.rawValue)
                 }
-                .padding(.vertical, 4)
             }
         }
         .padding(14)
-        .frame(width: 280)
+        .frame(width: 312)
         .background(Ink.paper)
-    }
-
-    private func tabButton(_ title: String, _ key: String) -> some View {
-        let on = tab == key
-        return Button { tab = key } label: {
-            Text(title)
-                .font(.hand(15.5))
-                .foregroundStyle(on ? Ink.dark : Ink.soft)
-                .highlighted(on, seed: key.seed)
-                .padding(.vertical, 2)
-        }
-        .buttonStyle(.plain)
     }
 }
 

@@ -15,25 +15,62 @@ struct PlatformTile: View {
     var size: CGFloat = 24
     var seed: UInt64 = 1
     var body: some View {
-        if let icon = platform.icon, !icon.isEmpty {
-            if icon.hasPrefix("mark:"), let mark = Mark(rawValue: String(icon.dropFirst(5))) {
-                MarkView(mark: mark, size: size, colour: platform.pencil, seed: seed)
-            } else {
-                Text(icon)
-                    .font(.system(size: size * 0.82))
-                    .frame(width: size, height: size)
-                    .accessibilityHidden(true)
-            }
-        } else if let mark = platform.mark {
-            MarkView(mark: mark, size: size, colour: platform.pencil, seed: seed)
+        let custom = platform.parsedIcon
+        let colour = custom.color ?? platform.pencil
+        if let emoji = custom.emoji {
+            Text(emoji)
+                .font(.system(size: size * 0.82))
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else if let mark = custom.mark ?? platform.mark {
+            MarkView(mark: mark, size: size, colour: colour, seed: seed)
         } else {
             Text(platform.letter).font(.hand(size * 0.85)).frame(width: size, height: size)
-                .background { Shade(colour: platform.pencil, seed: platform.key.seed).offset(x: size * 0.07, y: size * 0.07) }.accessibilityHidden(true)
+                .background { Shade(colour: colour, seed: platform.key.seed).offset(x: size * 0.07, y: size * 0.07) }.accessibilityHidden(true)
         }
     }
 }
 
 extension Platform {
+    /// Available coloured-pencil swatches for custom website icons.
+    static let iconPalette: [(String, UInt32)] = [
+        ("Indigo", 0x6A74D8),
+        ("Purple", 0x8B6FD6),
+        ("Rose", 0xD9598F),
+        ("Red", 0xD0574B),
+        ("Orange", 0xE8732F),
+        ("Gold", 0xE0A63A),
+        ("Teal", 0x35AFAA),
+        ("Blue", 0x3F78BD),
+        ("Graphite", 0x8E8E94),
+    ]
+
+    /// Parses "mark:<name>", "mark:<name>#RRGGBB", "color:#RRGGBB", or a legacy emoji string.
+    static func parseIcon(_ raw: String?) -> (mark: Mark?, color: UInt32?, emoji: String?) {
+        guard let raw, !raw.isEmpty else { return (nil, nil, nil) }
+        if raw.hasPrefix("color:#"), let hex = UInt32(raw.dropFirst(7), radix: 16) {
+            return (nil, hex, nil)
+        }
+        if raw.hasPrefix("mark:") {
+            let body = String(raw.dropFirst(5))
+            if let hash = body.firstIndex(of: "#") {
+                let name = String(body[..<hash])
+                let hex = UInt32(body[body.index(after: hash)...], radix: 16)
+                return (Mark(rawValue: name), hex, nil)
+            }
+            return (Mark(rawValue: body), nil, nil)
+        }
+        return (nil, nil, raw)
+    }
+
+    static func encodeIcon(mark: Mark?, color: UInt32?) -> String {
+        let hex = color.map { String(format: "#%06X", $0) } ?? ""
+        if let mark { return "mark:\(mark.rawValue)\(hex)" }
+        if !hex.isEmpty { return "color:\(hex)" }
+        return ""
+    }
+
+    var parsedIcon: (mark: Mark?, color: UInt32?, emoji: String?) { Self.parseIcon(icon) }
     var mark: Mark? {
         switch look ?? key {
         case "proton", "tuta", "gmail", "outlook": return .envelope

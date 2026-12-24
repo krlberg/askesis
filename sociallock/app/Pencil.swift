@@ -297,6 +297,7 @@ struct Boil<Content: View>: View {
 enum Mark: String {
     case envelope, cloud, at, chat, camera, briefcase, note, arrowUp, cross, person
     case lock, key, plus, minus, dots, ok, warning, clipboard, clock, drive, calendar, touch, down, back, forward, paper, bullet, tick, circle, archive
+    case globe, book, star, heart, bolt, play, bell, home, bag, tag, bookmark, compass, flame, cup
 
     fileprivate typealias S = (curved: Bool, p: [Double])
     fileprivate static func ring(_ x: Double, _ y: Double, _ r: Double, _ ry: Double? = nil) -> S {
@@ -337,6 +338,20 @@ enum Mark: String {
         case .tick: return [(false, [3.6, 12.6, 9.6, 19.4, 21.4, 3.6])]
         case .circle: return [Mark.ring(12, 12, 9.2)]
         case .archive: return [(false, [2.6, 4.4, 21.4, 4.2, 21.5, 9.2, 2.5, 9.4, 2.7, 4.1]), (false, [4.2, 9.4, 4.4, 20.4, 19.7, 20.2, 19.8, 9.2]), (false, [9.2, 13.2, 14.9, 13])]
+        case .globe: return [Mark.ring(12, 12, 9), Mark.ring(12, 12, 4.1, 9), (false, [3.2, 12, 20.8, 12]), (false, [5.4, 7.2, 18.6, 7.2]), (false, [5.4, 16.8, 18.6, 16.8])]
+        case .book: return [(false, [4, 5, 11.8, 6.2, 12, 19.6, 4, 18.4, 4, 5]), (false, [20, 5, 12.2, 6.2, 12, 19.6, 20, 18.4, 20, 5])]
+        case .star: return [(false, [12, 3, 14.8, 9, 21.2, 9.6, 16.4, 14, 17.8, 20.4, 12, 17.2, 6.2, 20.4, 7.6, 14, 2.8, 9.6, 9.2, 9, 12, 3])]
+        case .heart: return [(true, [12, 20, 5, 14.4, 3.2, 9.4, 5.6, 5.2, 9.8, 5, 12, 8.2, 14.2, 5, 18.4, 5.2, 20.8, 9.4, 19, 14.4, 12, 20])]
+        case .bolt: return [(false, [13.8, 2.8, 5.2, 13.4, 11.8, 13.2, 10.2, 21.2, 18.8, 10.6, 12.2, 10.8, 13.8, 2.8])]
+        case .play: return [Mark.ring(12, 12, 9.2), (false, [10, 7.8, 16.4, 12, 10, 16.2, 10, 7.8])]
+        case .bell: return [(true, [5.4, 16.4, 6.4, 11, 7.6, 6.6, 12, 4.6, 16.4, 6.6, 17.6, 11, 18.6, 16.4]), (false, [4, 16.6, 20, 16.4]), (true, [9.6, 16.8, 10.4, 19.6, 12, 20, 13.6, 19.6, 14.4, 16.8])]
+        case .home: return [(false, [3.2, 11.4, 12, 4, 20.8, 11.4]), (false, [5.8, 10.2, 5.8, 20.4, 18.2, 20.4, 18.2, 10.2]), (false, [10, 20.4, 10, 14.4, 14, 14.4, 14, 20.4])]
+        case .bag: return [(false, [4.6, 8, 19.4, 8, 20.4, 20.4, 3.6, 20.4, 4.6, 8]), (true, [8.4, 8, 8.6, 4.2, 12, 3.2, 15.4, 4.2, 15.6, 8])]
+        case .tag: return [(false, [4, 4, 11.4, 4, 20.4, 13, 13, 20.4, 4, 11.4, 4, 4]), Mark.ring(8.4, 8.4, 1.3)]
+        case .bookmark: return [(false, [6.2, 3.6, 17.8, 3.6, 17.8, 20.4, 12, 15.8, 6.2, 20.4, 6.2, 3.6])]
+        case .compass: return [Mark.ring(12, 12, 9.2), (false, [15.8, 8.2, 13.2, 13.2, 8.2, 15.8, 10.8, 10.8, 15.8, 8.2])]
+        case .flame: return [(true, [12, 3.2, 16.6, 8.6, 18.2, 13.4, 16.4, 18.4, 12, 20.6, 7.6, 18.4, 5.8, 13.4, 8.4, 8.6, 12, 3.2]), (true, [12, 11.4, 14, 14.6, 12, 18.2, 10, 14.6, 12, 11.4])]
+        case .cup: return [(false, [4.6, 7.4, 16.4, 7.4, 15.6, 16.8, 12.6, 19.2, 8.4, 19.2, 5.4, 16.8, 4.6, 7.4]), (true, [16.2, 9.4, 19.6, 10, 19.4, 13.4, 15.8, 14.4]), (false, [4.4, 20.6, 16.8, 20.6])]
         }
     }
 }

@@ -11,7 +11,7 @@ struct Platform {
     let passwordWhere: String
     let site: String
     var look: String?  // drawn like this one: a second account on a site that has a drawing
-    var icon: String?  // custom icon picked by the user: an emoji, or "mark:<name>"
+    var icon: String?  // picked by the user: "mark:<name>#RRGGBB", "mark:<name>", "color:#RRGGBB", or an emoji from 1.9
 
     static let socialOrder = ["discord", "instagram", "linkedin", "tiktok", "reddit", "x"]
     static let order = socialOrder + ["proton"]
