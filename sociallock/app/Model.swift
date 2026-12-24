@@ -41,6 +41,7 @@ final class AppModel: ObservableObject {
     @Published var resealing: String?
     @Published var showingCopies = false
     @Published var sealingSaved: String?
+    @Published var removing: String?  // asked about first: something is kept for it
     static let tabs = ["passwords", "mac", "iphone", "ipad"]
     @Published var tab = "passwords"
     @Published var draftingMode = false  // hidden ⇧⌘E easter egg: blueprint grid + reversed ship
@@ -470,7 +471,7 @@ final class AppModel: ObservableObject {
     /// True while any sheet is up, so an alert attaches to the sheet and not (also) to the window behind it.
     var anySheetOpen: Bool {
         lockFlow != nil || addingMailbox || addingAccount || showingCopies || sealTextFor != nil
-            || editingAccount != nil || resealing != nil || sealingSaved != nil || relockVault != nil
+            || editingAccount != nil || resealing != nil || sealingSaved != nil || removing != nil || relockVault != nil
             || protecting != nil || recovering || merging || phoneMaking != nil || phoneInstalling != nil || macEditing != nil || macLocking != nil || savingNote != nil
     }
 
@@ -576,6 +577,7 @@ final class AppModel: ObservableObject {
     func addAccount(name: String, site: String, login: String, icon: String = "") {
         guard !nameTaken(name) else { show("\(name) is already on the list. Give this one another name.", bad: true); return }
         let host = Platform.host(site)
+        if let key = takenOff(name, host) { return putBack(key, login: login, icon: icon) }
         let base = Platform.keyFor(name) ?? Platform.keyFor(host) ?? "website"
         var key = base, n = 2
         while main.accounts[key] != nil || backup.accounts[key] != nil || Platform.all[key] != nil { key = "\(base)\(n)"; n += 1 }
@@ -604,10 +606,40 @@ final class AppModel: ObservableObject {
         main.socialKeys.contains { $0 != key && main.platform($0).label.caseInsensitiveCompare(name) == .orderedSame }
     }
 
-    func removeAccount(_ account: String, vault: String = "social") {
+    /// Something is saved or sealed for it.
+    func keeps(_ account: String) -> Bool {
+        guard let a = main.accounts[account] else { return false }
+        return a.passwords + a.other > 0 || a.plain != nil || a.note || a.vault != nil
+    }
+
+    /// Takes it off the list. What's kept for it stays kept, and a lock stays on: then it's only out of sight.
+    func removeAccount(_ account: String) {
+        let name = main.platform(account).label
         run {
-            try await self.callStatus("remove-account", ["vault": vault, "account": account])
-            self.show("Removed from the list.")
+            if Platform.socialOrder.contains(account) {  // these are on the list by themselves
+                try await self.callStatus("account", ["vault": "social", "account": account, "hidden": "1"])
+            } else {
+                try await self.callStatus("remove-account", ["vault": "social", "account": account, "hide": true])
+            }
+            self.show("\(name) is off the list.")
+        }
+    }
+
+    /// One that was taken off the list, by its name or else its address.
+    private func takenOff(_ name: String, _ host: String) -> String? {
+        let off = main.accounts.filter { $0.value.hidden }.keys.sorted()
+        return off.first { main.platform($0).label.caseInsensitiveCompare(name) == .orderedSame } ?? off.first { !host.isEmpty && main.platform($0).site == host }
+    }
+
+    private func putBack(_ key: String, login: String, icon: String) {
+        let kept = keeps(key), name = main.platform(key).label
+        run {
+            var body: [String: Any] = ["vault": "social", "account": key, "hidden": ""]
+            if !login.isEmpty { body["login"] = login }
+            if !icon.isEmpty { body["icon"] = icon }
+            try await self.callStatus("account", body)
+            self.addingAccount = false
+            self.show(kept ? "\(name) is back, with everything that was kept for it." : "\(name) is back on the list.")
         }
     }
 
@@ -777,10 +809,10 @@ extension VaultInfo {
     func platform(_ key: String) -> Platform { Platform.forAccount(key, accounts[key]) }
     func isMailbox(_ key: String) -> Bool { Platform.isMailbox(key, accounts[key]) }
 
-    /// The ones everybody knows first, then the websites you added.
+    /// The ones everybody knows first, then the websites you added. Without the ones you took off the list.
     var socialKeys: [String] {
         let extra = accounts.keys.filter { !Platform.socialOrder.contains($0) && !isMailbox($0) && $0 != "tuta" }.sorted()
-        return Platform.socialOrder + extra
+        return (Platform.socialOrder + extra).filter { accounts[$0]?.hidden != true }
     }
 
     /// Mailboxes on the list (Proton until you add your own).

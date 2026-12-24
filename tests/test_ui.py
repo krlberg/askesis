@@ -97,6 +97,12 @@ def main():
         ok(code == 400, "unknown roles refused")
         code, r = post("remove-account", {"account": "discord"})
         ok(code == 400 and "stays on the list" in r["error"], "an account with something sealed can't be removed")
+        was = post("account", {"account": "tiktok"})[1]["accounts"]["discord"]
+        code, s = post("remove-account", {"account": "discord", "hide": True})
+        a = s["accounts"]["discord"]
+        ok(code == 200 and a.pop("hidden") == "1" and a == was, "but it can go off the list: only out of sight, still sealed")
+        code, s = post("account", {"account": "discord", "hidden": ""})
+        ok(s["accounts"]["discord"] == was, "and back, as if nothing happened")
         code, s = post("remove-account", {"account": "gmail"})
         ok(code == 200 and "gmail" not in s["accounts"] and "mailbox" not in s["accounts"]["tiktok"],
            "remove an unused mailbox; TikTok goes back to the default")
@@ -106,7 +112,7 @@ def main():
                                    "mailbox": "proton"})
         a = s["accounts"]["snapchat"]
         ok(a["label"] == "Snapchat" and a["role"] == "social" and a["passwords"] == 0, "add a custom social account")
-        code, s = post("remove-account", {"account": "snapchat"})
+        code, s = post("remove-account", {"account": "snapchat", "hide": True})
         ok("snapchat" not in s["accounts"], "remove a custom account before anything is sealed")
         code, s = post("account", {"account": "proton", "stage": "signed-in"})
         ok(s["accounts"]["proton"]["stage"] == "signed-in", "mailbox marked as set up and still signed in")

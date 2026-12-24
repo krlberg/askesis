@@ -197,6 +197,34 @@ struct Extra: Codable, Identifiable, Hashable {
     private static func key(_ d: Handheld) -> String { d == .ipad ? "ipadExtras" : "phoneExtras" }
 }
 
+/// The ones you added, with room for long addresses. Nothing at all if there are none.
+struct ExtraGrid<Tick: View>: View {
+    let extras: [Extra]
+    @ViewBuilder let tick: (Extra) -> Tick
+    var body: some View {
+        if !extras.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 20, alignment: .leading)], alignment: .leading, spacing: 10) { ForEach(extras) { tick($0) } }
+                .padding(.vertical, 4)
+        }
+    }
+}
+
+/// An app or website you added: tick it, or take it off again.
+struct ExtraTick: View {
+    let extra: Extra
+    @Binding var on: Bool
+    let remove: () -> Void
+    var body: some View {
+        HStack(spacing: 2) {
+            Toggle(isOn: $on) { Text(extra.name).lineLimit(1).truncationMode(.middle) }
+                .help(extra.site ? "\(extra.name), a website" : "App only. Add its website too if it has one.")
+            Button(action: remove) { MarkView(mark: .cross, size: 12) }
+                .buttonStyle(.bare).help("Remove \(extra.name)").accessibilityLabel("Remove \(extra.name)")
+        }
+        .contextMenu { Button("Remove from List", action: remove) }
+    }
+}
+
 /// Apple's public App Store search. It only gets the name you typed, and only when you ask.
 enum AppStore {
     struct Found: Decodable, Identifiable {
@@ -250,16 +278,12 @@ struct NewPhoneLockSheet: View {
                         Toggle(app.label, isOn: Binding(get: { picked.contains(app.key) },
                                                         set: { if $0 { picked.insert(app.key) } else { picked.remove(app.key) } }))
                     }
-                    ForEach(extras) { x in
-                        Toggle(isOn: Binding(get: { picked.contains(x.id) },
-                                             set: { if $0 { picked.insert(x.id) } else { picked.remove(x.id) } })) {
-                            Text(x.name).lineLimit(1).truncationMode(.middle)
-                        }
-                            .contextMenu { Button("Remove From List") { forget(x) } }
-                            .help(x.site ? "Website" : "App only. Add its website too if it has one.")
-                    }
                 }
                 .padding(.vertical, 4)
+                ExtraGrid(extras: extras) { x in
+                    ExtraTick(extra: x, on: Binding(get: { picked.contains(x.id) },
+                                                    set: { if $0 { picked.insert(x.id) } else { picked.remove(x.id) } })) { forget(x) }
+                }
                 HStack(spacing: 10) {
                     PencilField(title: "Add", text: $typed, prompt: "Any app, or example.com").onSubmit(add)
                     Button("Add") { add() }.controlSize(.small).disabled(word.isEmpty)

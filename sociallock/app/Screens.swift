@@ -162,6 +162,7 @@ struct HomeView: View {
     var body: some View {
         let v = model.main
         let mail = v.mailboxKeys + (model.backup.accounts["tuta"] != nil && !v.mailboxKeys.contains("tuta") ? ["tuta"] : [])
+        let waiting = v.pendingRelock.filter { v.accounts[$0]?.hidden != true }
         Form {
             Section { TabHeader(title: "Askesis", text: "From the Greek ἄσκησις, “training”: holding back from what is quick and easy.") }
             Section("Email") {
@@ -174,11 +175,17 @@ struct HomeView: View {
             } header: {
                 Text("Websites")
             } footer: {
-                if !v.pendingRelock.isEmpty {
-                    Text("Still to lock again with a new password: \(Words.list(v.pendingRelock.map { v.platform($0).label })).")
+                if !waiting.isEmpty {
+                    Text("Still to lock again with a new password: \(Words.list(waiting.map { v.platform($0).label })).")
                 }
             }
             Section { SavedLine() }
+        }
+        .confirmationDialog("Remove \(model.removing.map { v.platform($0).label } ?? "") from the list?",
+                            isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }), presenting: model.removing) { key in
+            Button("Remove") { model.removeAccount(key) }
+        } message: { key in
+            Text((v.accounts[key]?.state == .locked ? "Its password stays locked, just as it is." : "What's saved for it stays saved, encrypted.") + " Add the website again to get it back.")
         }
     }
 }
@@ -400,7 +407,10 @@ struct RowMenu: View {
                     NSPasteboard.general.setString(login, forType: .string)
                 }
             }
-            if info != nil && info?.note != true && (info?.passwords ?? 0) + (info?.other ?? 0) == 0 && info?.plain == nil {
+            if !mailbox, vname != "backup" {
+                Divider()
+                MoreDelete("Remove from List") { if model.keeps(key) { model.removing = key } else { model.removeAccount(key) } }
+            } else if info != nil && info?.note != true && (info?.passwords ?? 0) + (info?.other ?? 0) == 0 && info?.plain == nil {
                 Divider()
                 MoreDelete("Remove from List") { model.removeAccount(key) }
             }

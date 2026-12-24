@@ -273,7 +273,8 @@ def stamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H%M%S")
 
 
-META_FIELDS = ("role", "mailbox", "provider", "label", "stage", "vault", "plain", "icon")
+META_FIELDS = ("role", "mailbox", "provider", "label", "stage", "vault", "plain", "icon",
+               "hidden")  # off the list in the app, though something is kept for it
 METHODS = ("drand", "puzzle", "both")  # non-secret facts kept per account
 STAGES = ("signed-in", "existing")  # a mailbox made with a sealed password and still signed in / one you already had
 

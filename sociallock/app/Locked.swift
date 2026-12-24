@@ -40,13 +40,17 @@ enum SealWords {
 
 struct OtherLockRow: View {
     let lock: OtherLock
+    var drawn = false  // with a drawing in front, like the rows around it
     let act: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            row
+            HStack(spacing: 13) {
+                if drawn { MarkView(mark: .lock, size: 27) }
+                row
+            }
             if lock.can_solve == true, let done = lock.progress, done < 1 {
-                UnlockPanel(progress: done, solving: lock.solving == true, timer: lock.timer, act: act)
+                UnlockPanel(progress: done, solving: lock.solving == true, timer: lock.timer, act: act).padding(.leading, drawn ? 40 : 0)
             }
         }
     }

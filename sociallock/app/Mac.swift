@@ -13,6 +13,7 @@ struct MacProfile: Codable, Identifiable, Hashable {
     var items: [String] = []
     var extras: [Extra] = []
     var web = false  // adult sites, in every browser
+    var icon: String?  // picked by you, see Platform.icon
     var summary: String?
     var apps: [String]?
     // While it's locked:
@@ -30,8 +31,23 @@ struct MacProfile: Codable, Identifiable, Hashable {
     var filters: Bool { youtube == "learning" || (youtube == "open" && items.contains("music")) }
     var isEmpty: Bool { items.isEmpty && extras.isEmpty && !web && youtube == "open" }
     var body: [String: Any] {
-        ["id": id, "name": name, "youtube": youtube, "channels": channels, "items": items, "web": web,
+        ["id": id, "name": name, "youtube": youtube, "channels": channels, "items": items, "web": web, "icon": icon ?? "",
          "extras": extras.map { ["id": $0.id, "name": $0.name, "site": $0.site] as [String: Any] }]
+    }
+}
+
+extension MacProfile {
+    /// Its drawing: the one you picked, or one that says what it's for. Anything else gets its first letter.
+    var look: Platform {
+        Platform(key: "mac-" + id, label: name, monogram: "", mailbox: false, vault: "", passwordWhere: "", site: "", icon: picked)
+    }
+    var picked: String? {
+        if let icon, !icon.isEmpty { return icon }
+        if id == "deep-work" { return "mark:briefcase#6A74D8" }
+        if web { return items.isEmpty && extras.isEmpty ? "mark:globe#35AFAA" : nil }
+        if extras.isEmpty, items == ["music"] { return "mark:note#D9598F" }
+        if extras.isEmpty, items.isEmpty, youtube != "open" { return youtube == "learning" ? "mark:book#E0A63A" : "mark:play#D0574B" }
+        return nil
     }
 }
 
@@ -201,7 +217,7 @@ struct MacView: View {
                         ForEach(s.others) { o in
                             let end = Date(timeIntervalSince1970: o.until)
                             VStack(alignment: .leading, spacing: 7) {
-                                LabeledContent {
+                                HStack(spacing: 13) { MarkView(mark: .lock, size: 27); LabeledContent {
                                     if o.method != "puzzle" {
                                         MacCountdown(end: end, sealed: (o.method ?? "timer") != "timer")
                                     } else if o.progress == nil {
@@ -210,9 +226,10 @@ struct MacView: View {
                                 } label: {
                                     Text(o.name)
                                     Text(SealWords.line(method: o.method, until: end, puzzle: o.puzzle, progress: o.progress, solving: o.solving == true))
-                                }
+                                } }
                                 if o.method == "puzzle", let done = o.progress, done < 1 {
                                     UnlockPanel(progress: done, solving: o.solving == true, timer: o.timer) { model.solveMac(o.id, $0) }
+                                        .padding(.leading, 40)
                                 }
                             }
                         }
@@ -220,7 +237,7 @@ struct MacView: View {
                             Text("\(name) was closed: it went around the web filter. Turn off the VPN or proxy inside it. One in System Settings, or a VPN app, is fine.")
                                 .foregroundStyle(Ink.soft)
                         }
-                        ForEach(s.guards) { lock in OtherLockRow(lock: lock) { model.mac("other-solve", ["id": lock.id, "do": $0]) } }
+                        ForEach(s.guards) { lock in OtherLockRow(lock: lock, drawn: true) { model.mac("other-solve", ["id": lock.id, "do": $0]) } }
                     }
                 }
                 Section("Profiles") {
@@ -229,7 +246,12 @@ struct MacView: View {
                 }
                 if s.service && !s.outdated && !s.anyLock {
                     Section {
-                        LabeledContent("Mac Blocking") { Button("Remove…") { removing = true }.controlSize(.small) }
+                        LabeledContent {
+                            Button("Remove…") { removing = true }.controlSize(.small)
+                        } label: {
+                            Text("Mac Blocking")
+                            Text("The background service that keeps your locks on.")
+                        }
                     }
                 }
             } else {
@@ -257,7 +279,7 @@ struct MacView: View {
         .confirmationDialog("Remove Mac blocking?", isPresented: $removing) {
             Button("Remove") { model.removeMac() }
         } message: {
-            Text("Your profiles stay. You can set it up again at any time.")
+            Text("This takes the background service off your Mac, so nothing can be locked here until you set it up again. Your profiles stay.")
         }
     }
 
@@ -291,12 +313,20 @@ struct MacView: View {
             // Its puzzle, once started. (Of a date with a backup puzzle too, if you asked for that.)
             if p.until != nil, p.solving == true || p.method == "puzzle" || (p.end ?? .distantFuture) < model.now, let done = p.progress, done < 1 {
                 UnlockPanel(progress: done, solving: p.solving == true, timer: p.timer) { model.solveMac(p.lock ?? "", $0) }
+                    .padding(.leading, 40)
             }
         }
         .contextMenu { items(p) }
     }
 
     private func line(_ p: MacProfile, _ s: MacStatus) -> some View {
+        HStack(spacing: 13) {
+            PlatformTile(platform: p.look, size: 27)
+            about(p, s)
+        }
+    }
+
+    private func about(_ p: MacProfile, _ s: MacStatus) -> some View {
         LabeledContent {
             HStack(spacing: 10) {
                 if let end = p.end {
@@ -325,7 +355,7 @@ struct MacView: View {
             }
         } else {
             Button("Edit…") { model.macEditing = p }
-            Button("Duplicate…") { var c = p; c.id = ""; c.name += " 2"; model.macEditing = c }
+            Button("Duplicate…") { var c = p; c.icon = p.picked; c.id = ""; c.name += " 2"; model.macEditing = c }
             Divider()
             MoreDelete("Delete…") { deleting = p }
         }
@@ -426,7 +456,8 @@ struct MacProfileSheet: View {
     @State private var offered: [Extra] = []  // things you added stay on the list, ticked or not
 
     var body: some View {
-        SheetForm(title: profile.id.isEmpty ? "New Profile" : "Edit Profile", primary: "Save",
+        SheetForm(title: profile.id.isEmpty ? "New Profile" : "Edit Profile", platform: profile.look,
+                  iconPicker: Binding(get: { profile.icon ?? "" }, set: { profile.icon = $0 }), primary: "Save",
                   primaryDisabled: model.busy || profile.name.trimmingCharacters(in: .whitespaces).isEmpty || (profile.isEmpty && word.isEmpty),
                   action: { add(); if word.isEmpty { save() } }) {  // what you were still typing counts too
             Section {
@@ -450,15 +481,14 @@ struct MacProfileSheet: View {
                                                          set: { if $0 { profile.items.append(item.key) } else { profile.items.removeAll { $0 == item.key } } }))
                     }
                     Toggle("Adult Sites", isOn: $profile.web.animation(.smooth(duration: 0.2)))
-                    ForEach(offered) { x in
-                        Toggle(isOn: Binding(get: { profile.extras.contains(x) },
-                                             set: { if $0 { profile.extras.append(x) } else { profile.extras.removeAll { $0 == x } } })) {
-                            Text(x.name).lineLimit(1).truncationMode(.middle)
-                        }
-                        .help(x.site ? "Website" : "App only. Add its website too if it has one.")
-                    }
                 }
                 .padding(.vertical, 4)
+                ExtraGrid(extras: offered) { x in
+                    ExtraTick(extra: x, on: Binding(get: { profile.extras.contains(x) },
+                                                    set: { if $0 { profile.extras.append(x) } else { profile.extras.removeAll { $0 == x } } })) {
+                        offered.removeAll { $0 == x }; profile.extras.removeAll { $0 == x }
+                    }
+                }
                 if profile.web {
                     Text("Adult sites are blocked in every browser, new ones too. VPN apps and a proxy in System Settings keep working, but not one inside a browser.")
                         .foregroundStyle(Ink.soft).fixedSize(horizontal: false, vertical: true)

@@ -488,7 +488,7 @@ def answer(st: State, path: str, body: dict):
         verified = len(v.mirror())
         return dict(status(st), verified=verified)
     if path == "account":  # non-secret facts: login, mailbox or social, which mailbox it uses
-        fields = {k: body[k] for k in ("login", "site", "role", "mailbox", "provider", "label", "stage", "icon") if k in body}
+        fields = {k: body[k] for k in ("login", "site", "role", "mailbox", "provider", "label", "stage", "icon", "hidden") if k in body}
         v.set_meta(body.get("account", ""), **fields)
         v.mirror()  # the copies carry the account list too
         return status(st)
@@ -610,7 +610,15 @@ def answer(st: State, path: str, body: dict):
         st.vault.mirror()
         return status(st)
     if path == "remove-account":
-        v.remove_account(core.check_name(body.get("account", "")))
+        account = core.check_name(body.get("account", ""))
+        try:
+            if body.get("hide") and account + NOTE in plain.accounts():
+                raise SocialLockError("Its backup codes are saved.")
+            v.remove_account(account)
+        except SocialLockError:  # something is kept for it: that stays, and it only goes out of sight
+            if not body.get("hide"):
+                raise
+            v.set_meta(account, hidden="1")
         v.mirror()
         return status(st)
     if path == "forget-previous":

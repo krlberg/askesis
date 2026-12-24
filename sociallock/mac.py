@@ -59,7 +59,7 @@ STARTERS = [
     {"id": "no-music", "name": "No Music", "youtube": "open", "channels": "", "extras": [], "items": ["music"]},
     {"id": "web-filter", "name": "Web Filter", "youtube": "open", "channels": "", "extras": [], "items": [], "web": True},
 ]
-STARTERS = [dict(p, web=p.get("web", False)) for p in STARTERS]
+STARTERS = [dict(p, web=p.get("web", False), icon="") for p in STARTERS]
 MIN_SECONDS, MAX_SECONDS = float(os.environ.get("ASKESIS_MAC_MIN", 5 * 60)), macguard.MAX_SECONDS
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 
@@ -111,9 +111,9 @@ def clean_profile(p: dict) -> dict:
     youtube = p.get("youtube") if p.get("youtube") in macguard.MODES else "open"
     if any(x["site"] and x["id"] in macguard.TUBE_HOSTS for x in extras):
         youtube, extras = "blocked", [x for x in extras if x["id"] not in macguard.TUBE_HOSTS]
-    ident = str(p.get("id") or "")
+    ident, icon = str(p.get("id") or ""), str(p.get("icon") or "")[:40]
     return {"id": ident if ID.fullmatch(ident) else secrets.token_hex(5), "name": name, "youtube": youtube, "extras": extras,
-            "web": p.get("web") is True,
+            "web": p.get("web") is True, "icon": icon if icon.isprintable() else "",
             "items": [k for k in ITEMS if k in (p.get("items") or [])], "channels": ", ".join(channels(str(p.get("channels") or "")))}
 
 
