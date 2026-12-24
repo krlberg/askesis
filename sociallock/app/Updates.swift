@@ -2,7 +2,6 @@
 // and nothing is installed for you: the button opens that release's page.
 
 import AppKit
-import SwiftUI
 
 enum Updates {
     static let releases = "https://github.com/krlberg/askesis/releases"
@@ -37,76 +36,39 @@ enum Updates {
 }
 
 extension AppModel {
-    /// `aloud`: from the menu, where the answer needs a window of its own.
-    func checkForUpdates(aloud: Bool = false, installed: String = Updates.installed) {
-        guard update != .checking else { return }
+    /// Askesis > Check for Updates…
+    func checkForUpdates(installed: String = Updates.installed) {
+        guard update == nil else { return }
         update = .checking
         Task {
-            async let answer = Updates.check(installed: installed)
-            try? await Task.sleep(for: .seconds(0.4))  // long enough to see that it looked
-            update = await answer
-            if aloud && !anySheetOpen { showingUpdate = true }
+            let answer = await Updates.check(installed: installed)
+            update = answer
+            await tell(answer, installed: installed)
+            update = nil
         }
     }
 
-    func openRelease() {
-        var page = Updates.releases + "/latest"
-        if case .newer(let v) = update { page = Updates.releases + "/tag/v" + v }
-        if !isDemo { NSWorkspace.shared.open(URL(string: page)!) }
-    }
-
-    var updateText: String {
-        switch update {
-        case nil: "Version \(Updates.installed)"
-        case .checking: "Checking…"
-        case .latest: "Version \(Updates.installed) is the latest"
-        case .newer(let v): "Version \(v) is out. You have \(Updates.installed)."
-        case .failed: "Couldn't reach GitHub. Try again later."
+    /// In front of whatever is open, a sheet too.
+    private func tell(_ answer: Updates.Result, installed: String) async {
+        guard var w = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) else { return }
+        while let s = w.attachedSheet { w = s }
+        let a = NSAlert()
+        var page: String?
+        switch answer {
+        case .newer(let v):
+            a.messageText = "Askesis \(v) Is Out"
+            a.informativeText = "You have \(installed)."
+            page = Updates.releases + "/tag/v" + v
+            a.addButton(withTitle: "Get It on GitHub")
+            a.addButton(withTitle: "Later")
+        case .latest:
+            a.messageText = "You're Up to Date"
+            a.informativeText = "Askesis \(installed) is the latest version."
+        case .failed, .checking:
+            a.messageText = "Couldn't Check for Updates"
+            a.informativeText = "GitHub didn't answer. Try again later."
         }
-    }
-
-    var updateIsOut: Bool { if case .newer = update { true } else { false } }
-}
-
-/// The last line of the first page: which version this is, and a button to look for a newer one.
-struct VersionLine: View {
-    @EnvironmentObject var model: AppModel
-    var body: some View {
-        LabeledContent {
-            if model.updateIsOut {
-                Button("Get It on GitHub") { model.openRelease() }.controlSize(.small)
-            } else {
-                Button("Check for Updates") { model.checkForUpdates() }.controlSize(.small).disabled(model.update == .checking)
-            }
-        } label: {
-            HStack(spacing: 13) {
-                MarkView(mark: .bookmark, size: 27, colour: 0xE0A63A)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Askesis").font(.text(16.5)).foregroundStyle(Ink.dark)
-                    HStack(spacing: 6) {
-                        if model.update == .latest { MarkView(mark: .ok, size: 14) }
-                        if model.update == .failed { MarkView(mark: .warning, size: 14) }
-                        Text(model.updateText).font(.text(13)).foregroundStyle(Ink.soft)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The answer to Askesis > Check for Updates….
-struct UpdateAlert: ViewModifier {
-    @EnvironmentObject var model: AppModel
-    func body(content: Content) -> some View {
-        content.alert(model.updateIsOut ? "An Update Is Out" : model.update == .failed ? "Couldn't Check" : "You're Up to Date", isPresented: $model.showingUpdate) {
-            if model.updateIsOut {
-                Button("Get It on GitHub") { model.openRelease() }
-                Button("Later", role: .cancel) {}
-            } else {
-                Button("OK") {}
-            }
-        } message: {
-            Text(model.updateText)
-        }
+        let pressed = await a.beginSheetModal(for: w)
+        if let page, pressed == .alertFirstButtonReturn, !isDemo { NSWorkspace.shared.open(URL(string: page)!) }
     }
 }

@@ -83,7 +83,6 @@ final class AppModel: ObservableObject {
         didSet { if lockScene == nil, oldValue?.kind == .unlocked, unlocked { Epictetus.celebrate() } }  // stars, once you can see him again
     }
     @Published var update: Updates.Result?
-    @Published var showingUpdate = false
     let waitlist = Waitlist()
 
     private var ticker: Timer?

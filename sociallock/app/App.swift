@@ -66,7 +66,7 @@ struct AskesisApp: App {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             }
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") { delegate.model.checkForUpdates(aloud: true) }
+                Button("Check for Updates…") { delegate.model.checkForUpdates() }
             }
             CommandGroup(after: .appSettings) {
                 Button("Lock Askesis") { delegate.model.lock() }.keyboardShortcut("l", modifiers: [.command, .control])

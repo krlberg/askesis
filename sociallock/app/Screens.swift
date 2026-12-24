@@ -31,7 +31,6 @@ struct RootView: View {
         .modifier(Page())
         .frame(minWidth: 520, minHeight: 480)
         .lockCurtain()
-        .modifier(UpdateAlert())
         .alert(model.errorTitle, isPresented: Binding(get: { model.showingError && !model.anySheetOpen },
                                                       set: { model.showingError = $0 })) {
             Button("OK") {}
@@ -185,7 +184,7 @@ struct HomeView: View {
                     Text("Still to lock again with a new password: \(Words.list(v.pendingRelock.map { v.platform($0).label })).")
                 }
             }
-            Section { SavedLine(); VersionLine() }
+            Section { SavedLine() }
         }
     }
 }
