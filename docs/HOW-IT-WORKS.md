@@ -88,7 +88,7 @@ They use throwaway folders and accounts, a pretend hosts file and a throwaway ap
 
 ```bash
 swiftc -O -swift-version 5 sociallock/app/VaultCrypto.swift sociallock/app/Crypt/main.swift -o bin/askesis-crypt
-for t in protect offloaded safety dates archive ui e2e phone others mac mac_seals; do python3 tests/test_$t.py; done
+for t in compiled protect offloaded safety dates archive ui e2e phone others mac mac_seals; do python3 tests/test_$t.py; done
 (cd sociallock/tube && go test .)
 ```
 

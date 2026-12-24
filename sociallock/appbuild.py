@@ -27,12 +27,38 @@ ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.
 # The engine's launcher inside the app. It handles passwords, so it runs on Apple's Python in isolated mode: no
 # settings from the environment and no code from folders other apps can write to. (The puzzle solver, which never
 # sees a password, uses a Python with gmpy2 if there is one.)
-# No .pyc files are written, so the app bundle (and its signature) never changes after install.
+# No .pyc files are written, so the app bundle (and its signature) never changes after install. They're made with the app
+# instead (see compile_engine): Apple's Python has none of its own, and reading a hundred modules' source takes longer
+# than everything else the engine does before it can answer.
 BUNDLE_LAUNCHER = """#!/bin/sh
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PY=/usr/bin/python3
-cd "$DIR" && exec "$PY" -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("sociallock", run_name="__main__", alter_sys=True)' "$DIR" "$@"
+cd "$DIR" && exec "$PY" -I -B -X pycache_prefix="$DIR/cache" -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("sociallock", run_name="__main__", alter_sys=True)' "$DIR" "$@"
 """
+
+
+# Run by Apple's Python, with the new cache as its pycache_prefix. Every file is checked against its source when it's
+# loaded, so with another Python, or in another place, the engine reads the source as before: slower, never wrong.
+COMPILE_ENGINE = """
+import importlib.util, os, py_compile, sys
+engine, installed = sys.argv[1:]
+sys.path.insert(0, engine)
+import runpy, sociallock.cli, sociallock.ui, sociallock.appbuild
+import http.server, concurrent.futures.thread, _strptime, encodings.idna, encodings.ascii, encodings.latin_1  # loaded later on
+files = {m.__file__ for m in list(sys.modules.values()) if (getattr(m, "__file__", None) or "").endswith(".py")}
+files.add(engine + "/sociallock/__main__.py")
+for f in sorted(files):
+    name = installed + f[len(engine):] if f.startswith(engine + "/") else f
+    os.makedirs(os.path.dirname(importlib.util.cache_from_source(name)), exist_ok=True)
+    py_compile.compile(f, cfile=importlib.util.cache_from_source(name), dfile=name, doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+"""
+
+
+def compile_engine(engine: Path, installed: str = "/Applications/Askesis.app/Contents/Resources/engine") -> None:
+    """Compiles the engine, and what it uses of Python, into engine/cache for where the app gets installed."""
+    engine = engine.resolve()
+    _run(["/usr/bin/python3", "-I", "-B", "-X", f"pycache_prefix={engine / 'cache'}", "-c", COMPILE_ENGINE, engine, installed])
 
 
 def compile_crypt(src: Path, out: Path) -> None:
@@ -68,7 +94,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         plist = {
             "CFBundleName": name, "CFBundleDisplayName": name,
             "CFBundleIdentifier": bundle_id, "CFBundleExecutable": "SocialLock",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.16", "CFBundleVersion": "22",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.17", "CFBundleVersion": "23",
             "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHumanReadableCopyright": "Askesis: training attention by holding back.",
@@ -89,6 +115,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
             shutil.copy2(src / f, engine / "sociallock/app" / f)
         (engine / "social-lock").write_text(BUNDLE_LAUNCHER)
         (engine / "social-lock").chmod(0o755)
+        compile_engine(engine)
         (new / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
         # Ad-hoc signature for a locally built app. Hardened runtime: no injected libraries, no debugger attached.
         _run(["codesign", "--force", "--options", "runtime", "--sign", "-", new])

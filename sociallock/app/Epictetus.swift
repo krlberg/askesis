@@ -36,29 +36,55 @@ private struct Heads: Decodable {
     private static var pages: [String: (image: CGImage, used: Int)] = [:]
     private static var turned = 0
 
-    /// The drawing at the size it's shown (he's `height` tall), so nothing has to be resized when he moves. Eyes that are
+    /// One drawing at the size it's shown (he's `height` tall), so nothing has to be resized when he moves. Eyes that are
     /// half or fully closed are laid over the same head.
-    fileprivate static func page(_ name: String, lids: Int = 2, height: CGFloat) -> CGImage? {
-        let key = "\(name) \(lids) \(Int(height)) \(PaperMood.hour)"
-        turned += 1
-        if let p = pages[key] { pages[key]!.used = turned; return p.image }
-        var over: (CGImage, CGRect)?
-        if lids < 2, let q = Heads.all?.heads[String(name.dropFirst(5))]?.patch, let i = picture(name + (lids == 1 ? "-half" : "-shut")) {
-            over = (i, CGRect(x: q[0], y: q[1], width: q[2], height: q[3]))
-        }
-        guard let whole = picture(name), let p = unpacked(whole, over, height).map(PaperMood.tinted) else { return nil }
-        if pages.count >= 16, let old = pages.min(by: { $0.value.used < $1.value.used }) { pages[old.key] = nil }
-        pages[key] = (p, turned)
-        return p
+    fileprivate struct Page: Sendable {
+        let name: String
+        var lids = 2
+        let height: CGFloat
+        var key: String { "\(name) \(lids) \(Int(height)) \(PaperMood.hour)" }
     }
 
-    private static func picture(_ name: String) -> CGImage? {
+    /// The drawing, if it has been unpacked.
+    fileprivate static func ready(_ p: Page) -> CGImage? {
+        guard let i = pages[p.key]?.image else { return nil }
+        turned += 1
+        pages[p.key]!.used = turned
+        return i
+    }
+
+    /// Unpacks it right here. That takes long enough to hold up the window, so only when there's nothing else to show.
+    fileprivate static func now(_ p: Page) -> CGImage? { ready(p) ?? keep(draw(p), p.key) }
+
+    /// Unpacks it next to everything else. False if there's no such drawing.
+    fileprivate static func prepare(_ p: Page) async -> Bool {
+        let key = p.key
+        return keep(await Task.detached(priority: .userInitiated) { draw(p) }.value, key) != nil
+    }
+
+    private static func keep(_ i: CGImage?, _ key: String) -> CGImage? {
+        guard let i else { return nil }
+        if pages[key] == nil, pages.count >= 16, let old = pages.min(by: { $0.value.used < $1.value.used }) { pages[old.key] = nil }
+        turned += 1
+        pages[key] = (i, turned)
+        return i
+    }
+
+    nonisolated private static func draw(_ p: Page) -> CGImage? {
+        var over: (CGImage, CGRect)?
+        if p.lids < 2, let q = Heads.all?.heads[String(p.name.dropFirst(5))]?.patch, let i = picture(p.name + (p.lids == 1 ? "-half" : "-shut")) {
+            over = (i, CGRect(x: q[0], y: q[1], width: q[2], height: q[3]))
+        }
+        return picture(p.name).flatMap { unpacked($0, over, p.height) }.map(PaperMood.tinted)
+    }
+
+    nonisolated private static func picture(_ name: String) -> CGImage? {
         Bundle.main.url(forResource: name, withExtension: "heic", subdirectory: "Faces")
             .flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
     }
 
     /// Unpacked once, into plain pixels. Left to itself macOS may unpack the file again every time he blinks.
-    private static func unpacked(_ whole: CGImage, _ over: (CGImage, CGRect)?, _ height: CGFloat) -> CGImage? {
+    nonisolated private static func unpacked(_ whole: CGImage, _ over: (CGImage, CGRect)?, _ height: CGFloat) -> CGImage? {
         func plain(_ w: Int, _ h: Int, _ draw: (CGContext) -> Void) -> CGImage? {
             guard let space = CGColorSpace(name: CGColorSpace.sRGB),
                   let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
@@ -237,6 +263,7 @@ private final class FigureView: NSView {
     var touched: () -> Void = {}
     private let gaze: Gaze
     private let face = CALayer(), item = CALayer(), irises = [CAShapeLayer(), CAShapeLayer()], openings = [CAShapeLayer(), CAShapeLayer()]
+    private var held: CGImage?  // the picture of what he's holding
     private var area: NSTrackingArea?, page: NSView?
 
     init(_ gaze: Gaze) {
@@ -256,17 +283,40 @@ private final class FigureView: NSView {
     override var isFlipped: Bool { true }
     override func layout() { super.layout(); show() }
 
-    private var head: Heads.Head? { Heads.all?.heads["\(gaze.look.turn)-\(gaze.look.pitch)"] }
+    private var drawn = Gaze.Look()  // the head that's on the page, which can be a moment behind where he wants to look
+    private var plain = true         // not smiling or sneezing
+    private var unpacking = false
+    private var head: Heads.Head? { Heads.all?.heads["\(drawn.turn)-\(drawn.pitch)"] }
+
+    /// He holds still until the next drawing is ready, one at a time: by then he may want another one.
+    private func unpack(_ p: Epictetus.Page) {
+        guard !unpacking else { return }
+        unpacking = true
+        Task { [weak self] in
+            let done = await Epictetus.prepare(p)
+            self?.unpacking = false
+            if done { self?.show() }
+        }
+    }
 
     private func show() {
         guard bounds.width > 0, pose.size > 0 else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let w = bounds.width, lids = pose.still ? (pose.asleep ? 0 : 2) : gaze.look.lids, plain = pose.sneeze == 0 && pose.smile == 0
+        let w = bounds.width
+        var look = gaze.look
+        if pose.still { look.lids = pose.asleep ? 0 : 2 }
+        let next = pose.sneeze > 0 ? Epictetus.Page(name: "Face-sneeze\(pose.sneeze)", height: pose.size)
+            : pose.smile > 0 ? Epictetus.Page(name: "Face-smile\(pose.smile)-eyes\(pose.wink)", height: pose.size)
+            : Epictetus.Page(name: "Head-\(look.turn)-\(look.pitch)", lids: look.lids, height: pose.size)
         face.frame = bounds
-        face.contents = pose.sneeze > 0 ? Epictetus.page("Face-sneeze\(pose.sneeze)", height: pose.size)
-            : pose.smile > 0 ? Epictetus.page("Face-smile\(pose.smile)-eyes\(pose.wink)", height: pose.size)
-            : Epictetus.page("Head-\(gaze.look.turn)-\(gaze.look.pitch)", lids: lids, height: pose.size)
+        if let i = face.contents == nil ? Epictetus.now(next) : Epictetus.ready(next) {
+            face.contents = i
+            drawn = look; plain = pose.sneeze == 0 && pose.smile == 0
+        } else {
+            unpack(next)
+        }
+        let lids = drawn.lids
         for (k, iris) in irises.enumerated() {
             guard plain, lids > 0, let e = head?.eyes[k] else { iris.isHidden = true; continue }
             iris.isHidden = false
@@ -283,7 +333,9 @@ private final class FigureView: NSView {
             round.closeSubpath()
             iris.path = round
         }
-        let held = pose.item.flatMap { Epictetus.page($0, height: pose.size) }
+        if let p = pose.item.map({ Epictetus.Page(name: $0, height: pose.size) }) {
+            if let i = held == nil ? Epictetus.now(p) : Epictetus.ready(p) { held = i } else { unpack(p) }
+        } else { held = nil }
         item.contents = held
         if let held { item.frame = CGRect(x: 0, y: 0, width: w, height: w * CGFloat(held.height) / CGFloat(held.width)) }  // the laptop and the tablet hang a little below him
     }
