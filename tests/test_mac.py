@@ -81,7 +81,7 @@ def main():
 
     # ---- profiles
     s = mac.status()
-    ok([p["name"] for p in s["profiles"]] == ["Deep Work", "YouTube for Learning", "No Music"] and not s["service"], "three profiles to start with, nothing on")
+    ok([p["name"] for p in s["profiles"]] == ["Deep Work", "YouTube for Learning", "No Music", "Web Filter"] and not s["service"], "four profiles to start with, nothing on")
     ok("Set up" in refused(mac.lock, "deep-work", 900), "no lock before the background service is there")
     ok(s["profiles"][2]["summary"] == "Music, on YouTube too", "No Music says it means YouTube too")
     ok(tuple(core.ENDPOINTS) == macguard.DRAND and core.CHAIN == macguard.CHAIN, "the service asks the same drand as the seals")

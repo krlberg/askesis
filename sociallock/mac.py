@@ -57,7 +57,9 @@ STARTERS = [
      "items": ["slack", "email", "whatsapp", "telegram", "discord", "teams", "music", "instagram", "threads", "reddit", "x", "tiktok", "facebook", "linkedin", "news", "streaming"]},
     {"id": "youtube-learning", "name": "YouTube for Learning", "youtube": "learning", "channels": "", "extras": [], "items": []},
     {"id": "no-music", "name": "No Music", "youtube": "open", "channels": "", "extras": [], "items": ["music"]},
+    {"id": "web-filter", "name": "Web Filter", "youtube": "open", "channels": "", "extras": [], "items": [], "web": True},
 ]
+STARTERS = [dict(p, web=p.get("web", False)) for p in STARTERS]
 MIN_SECONDS, MAX_SECONDS = float(os.environ.get("ASKESIS_MAC_MIN", 5 * 60)), macguard.MAX_SECONDS
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 
@@ -74,7 +76,10 @@ def locks_dir() -> Path:
 def profiles() -> List[dict]:
     try:
         saved = json.loads(_profiles_file().read_text())
-        return [clean_profile(p) for p in saved["profiles"]]
+        ps = [clean_profile(p) for p in saved["profiles"]]
+        if saved.get("version", 1) < 2 and "web-filter" not in [p["id"] for p in ps]:  # from before there was a web filter
+            ps.append(dict(STARTERS[-1]))
+        return ps
     except FileNotFoundError:
         return [dict(p) for p in STARTERS]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, SocialLockError):
@@ -83,7 +88,7 @@ def profiles() -> List[dict]:
 
 def _save_profiles(ps: List[dict]) -> None:
     core.STORE.mkdir(parents=True, exist_ok=True)
-    core.write_atomic(_profiles_file(), json.dumps({"profiles": ps}, indent=1, ensure_ascii=False).encode())
+    core.write_atomic(_profiles_file(), json.dumps({"version": 2, "profiles": ps}, indent=1, ensure_ascii=False).encode())
 
 
 def clean_profile(p: dict) -> dict:
@@ -108,6 +113,7 @@ def clean_profile(p: dict) -> dict:
         youtube, extras = "blocked", [x for x in extras if x["id"] not in macguard.TUBE_HOSTS]
     ident = str(p.get("id") or "")
     return {"id": ident if ID.fullmatch(ident) else secrets.token_hex(5), "name": name, "youtube": youtube, "extras": extras,
+            "web": p.get("web") is True,
             "items": [k for k in ITEMS if k in (p.get("items") or [])], "channels": ", ".join(channels(str(p.get("channels") or "")))}
 
 
@@ -124,7 +130,7 @@ def _get(profile_id: str) -> dict:
 
 def save_profile(p: dict) -> dict:
     new = clean_profile(p)
-    if not new["items"] and not new["extras"] and new["youtube"] == "open":
+    if not new["items"] and not new["extras"] and not new["web"] and new["youtube"] == "open":
         raise SocialLockError("Pick at least one thing to block.")
     if any(x["profile"] == new["id"] for x in _locks()):
         raise SocialLockError("This profile is locked. You can change it when the lock ends.")
@@ -215,6 +221,8 @@ def summary(p: dict) -> str:
     tube_ = {"learning": "YouTube: learning only", "blocked": "YouTube", "open": ""}[p["youtube"]]
     if p["youtube"] == "blocked":
         names, tube_ = [tube_] + names, ""
+    if p["web"]:
+        names.insert(0, "Adult sites, in every browser")
     text = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
     return ". ".join(x for x in (tube_, text) if x)
 
@@ -230,7 +238,7 @@ def status() -> dict:
     up = running()
     return {"service": up, "outdated": up and (st.get("version", 0) < macguard.VERSION or _old_certificate()), "profiles": out,
             "others": [dict(_facts(x), id=x["id"], name=x["name"] or "Lock") for x in on if x["profile"] not in known],
-            "guards": others.listed("mac"),
+            "guards": others.listed("mac"), "around": st.get("around") if any(x.get("web") for x in on) else None,
             "items": [{"key": k, "label": v["label"]} for k, v in ITEMS.items()], "install": install_command(),
             "remove": ["/usr/bin/python3", "-I", "-B", str(macguard.HOME / "macguard.py"), "uninstall"], "root": str(macguard.CERTS / "root.pem")}
 
@@ -239,7 +247,7 @@ def _record(p: dict, until: float) -> dict:
     sites = [s for k in p["items"] for s in ITEMS[k]["sites"]] + [e["id"] for e in p["extras"] if e["site"]]
     apps = [a for k in p["items"] for a in ITEMS[k]["apps"]] + [e["id"] for e in p["extras"] if not e["site"]]
     return {"profile": p["id"], "name": p["name"], "until": until, "created": time.time(), "sites": list(dict.fromkeys(sites)), "apps": list(dict.fromkeys(apps)),
-            "youtube": p["youtube"], "music": "music" in p["items"], "channels": channels(p["channels"])}
+            "youtube": p["youtube"], "music": "music" in p["items"], "web": p["web"], "channels": channels(p["channels"])}
 
 
 def _seal(method: str, end: float, puzzle_seconds: float) -> dict:
@@ -280,7 +288,7 @@ def lock(profile_id: str, seconds: float, until: Optional[float] = None, method:
         raise SocialLockError("It's already locked for longer than that.")
     rec = _record(p, end)
     rec["since"] = min([_since(x) for x in _locks() if x["profile"] == profile_id], default=now)
-    if not rec["sites"] and not rec["apps"] and not rec["music"] and rec["youtube"] == "open":
+    if not rec["sites"] and not rec["apps"] and not rec["music"] and not rec["web"] and rec["youtube"] == "open":
         raise SocialLockError("This profile doesn't block anything yet.")
     if method != "timer":
         rec["seal"] = _seal(method, end, max(work, length))

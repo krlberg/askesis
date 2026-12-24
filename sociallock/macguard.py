@@ -7,6 +7,8 @@ itself, and so does everything it changed. While a lock is on:
 
   * websites: their names go into /etc/hosts, which every browser on the Mac reads
   * apps: closed when they run
+  * web filter: every browser has to go through askesis-tube's proxy, which refuses adult sites. A browser that connects
+    to anything else (its own VPN or proxy, for example) is cut off. A VPN app or a proxy set in System Settings still works
   * YouTube: sent through askesis-tube on this Mac, which lets only learning videos (or no music) through
 
 A plain lock is a timer. A sealed lock only ends when this service gets the key that belongs to it. Nobody has that key
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import plistlib
@@ -37,7 +40,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = 3
+VERSION = 4
 ENV = os.environ.get
 LABEL = "local.askesis.guard"
 HOME = Path(ENV("ASKESIS_GUARD_HOME", "/Library/Application Support/Askesis"))
@@ -137,14 +140,14 @@ def clean(rec: dict, now: float) -> dict | None:
             "sites": _strings(rec.get("sites"), lambda s: SITE.fullmatch(s) and s not in KEEP_SITES, 2000),
             "apps": _strings(rec.get("apps"), lambda b: len(b) < 156 and BUNDLE.fullmatch(b) and b not in KEEP, 500),
             "youtube": rec.get("youtube") if rec.get("youtube") in MODES else "open", "music": rec.get("music") is True,
-            "channels": _strings(rec.get("channels"), lambda c: 0 < len(c) <= 120 and c.isprintable(), 200)}
+            "channels": _strings(rec.get("channels"), lambda c: 0 < len(c) <= 120 and c.isprintable(), 200), "web": rec.get("web") is True}
     if rec.get("seal") is not None:
         lock["seal"] = clean_seal(rec["seal"])
         if lock["seal"] is None:
             return None
     if any(s in TUBE_HOSTS for s in lock["sites"]):
         lock["youtube"] = "blocked"
-    return lock if lock["sites"] or lock["apps"] or lock["music"] or lock["youtube"] != "open" else None
+    return lock if lock["sites"] or lock["apps"] or lock["music"] or lock["web"] or lock["youtube"] != "open" else None
 
 
 def clean_seal(s) -> dict | None:
@@ -215,10 +218,10 @@ def ingest(st: dict, now: float) -> bool:
         if old is None:
             st["locks"][lock_id] = new
             log(f"lock {lock_id} started: {len(new['sites'])} sites, {len(new['apps'])} apps, YouTube {new['youtube']}, "
-                f"{'no music, ' if new['music'] else ''}{'sealed: ' + new['seal']['method'] if 'seal' in new else 'timer'}, until {time.strftime('%Y-%m-%d %H:%M', time.localtime(new['until']))}")
+                f"{'no music, ' if new['music'] else ''}{'web filter, ' if new['web'] else ''}{'sealed: ' + new['seal']['method'] if 'seal' in new else 'timer'}, until {time.strftime('%Y-%m-%d %H:%M', time.localtime(new['until']))}")
             changed = True
             continue
-        merged = dict(old, until=max(old["until"], new["until"]), music=old["music"] or new["music"],
+        merged = dict(old, until=max(old["until"], new["until"]), music=old["music"] or new["music"], web=old.get("web", False) or new["web"],
                       youtube=max(old["youtube"], new["youtube"], key=MODES.index),
                       sites=old["sites"] + [x for x in new["sites"] if x not in old["sites"]],
                       apps=old["apps"] + [x for x in new["apps"] if x not in old["apps"]],
@@ -238,7 +241,7 @@ def rules(st: dict) -> dict:
     locks = list(st["locks"].values())
     learn = [v for v in locks if v["youtube"] == "learning"]
     channels = [c for c in learn[0]["channels"] if all(c in v["channels"] for v in learn)] if learn else []
-    out = {"sites": sorted({s for v in locks for s in v["sites"]}), "music": any(v["music"] for v in locks), "channels": channels,
+    out = {"sites": sorted({s for v in locks for s in v["sites"]}), "music": any(v["music"] for v in locks), "web": any(v.get("web") for v in locks), "channels": channels,
            "youtube": max((v["youtube"] for v in locks), key=MODES.index, default="open"), "apps": {}}
     for v in locks:
         for a in v["apps"]:
@@ -496,10 +499,331 @@ def reset_browsers() -> None:
             pass
 
 
+# ------------------------------------------------------------------------------------------------ the web filter
+WEB_PORTS = [TEST_PORT + 1] if TEST_PORT else list(range(7373, 7383))
+NETWORKSETUP, SCUTIL = ENV("ASKESIS_GUARD_NETWORKSETUP", "/usr/sbin/networksetup"), ENV("ASKESIS_GUARD_SCUTIL", "/usr/sbin/scutil")
+NO_NETWORK = bool(TEST_PORT) and "ASKESIS_GUARD_NETWORKSETUP" not in os.environ  # a test never changes the real settings
+ONLY_UNDER = ENV("ASKESIS_GUARD_ONLY_UNDER", "/nowhere/" if TEST_PORT else "")  # tests: only pretend browsers in this folder
+STRIKES, STRIKE_TIME = 3, 180.0
+
+
+def tool(*cmd, text: str = "") -> str:
+    try:
+        return subprocess.run(list(cmd), input=text, capture_output=True, timeout=10, text=True, errors="replace").stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def proxies() -> dict:
+    """The proxy settings that count right now, whatever set them: System Settings, a VPN or a proxy app."""
+    return dict(re.findall(r"^  (\w+) : (\S+)$", tool(SCUTIL, "--proxy"), re.M))
+
+
+def own_proxy(p: dict, filter_at: str) -> str:
+    """Your own proxy, which the filter passes everything on to."""
+    for kind, scheme in (("HTTPS", "http"), ("SOCKS", "socks5"), ("HTTP", "http")):
+        host, port = p.get(kind + "Proxy", ""), p.get(kind + "Port", "")
+        if p.get(kind + "Enable") == "1" and re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", host) and port.isdigit() and f"{host}:{port}" != filter_at:
+            return f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}"
+    return ""
+
+
+def services() -> list:
+    return [ln for ln in tool(NETWORKSETUP, "-listallnetworkservices").splitlines()[1:] if ln and not ln.startswith("*")]
+
+
+class Network:
+    """Points this Mac's "automatic proxy configuration" at the filter, and puts back what was there. Your other proxy
+    settings aren't touched."""
+
+    def __init__(self, st: dict):
+        self.st = st
+
+    def on(self, url: str) -> bool:
+        """Whether something had to be changed."""
+        now = proxies()
+        if now.get("ProxyAutoConfigEnable") == "1" and now.get("ProxyAutoConfigURLString") == url:
+            return False
+        old = self.st.setdefault("network", {})
+        for s in services():
+            m = re.search(r"URL: (.*)\nEnabled: (\w+)", tool(NETWORKSETUP, "-getautoproxyurl", s))
+            if m and m[1] == url and m[2] == "Yes":
+                continue
+            if s not in old:
+                mine = m and m[1].endswith("/askesis.pac")
+                old[s] = [m[1], m[2] == "Yes"] if m and m[1] != "(null)" and not mine else ["", False]
+                save(self.st)  # before anything changes
+            tool(NETWORKSETUP, "-setautoproxyurl", s, url)
+        if proxies().get("ProxyAutoConfigURLString") != url:
+            self.vpn(url)
+        return True
+
+    def vpn(self, url: str) -> None:
+        """A VPN brings its own network service, which System Settings' proxy settings don't reach."""
+        m = re.search(r"PrimaryService : ([\w.-]+)", tool(SCUTIL, text="show State:/Network/Global/IPv4\n"))
+        if not m:
+            return
+        key = f"State:/Network/Service/{m[1]}/Proxies"
+        if key not in self.st.setdefault("vpn", []):
+            self.st["vpn"].append(key)
+            save(self.st)
+        tool(SCUTIL, text=f"d.init\nget {key}\nd.add ProxyAutoConfigEnable # 1\nd.add ProxyAutoConfigURLString {url}\nset {key}\n")
+
+    def off(self) -> None:
+        if not self.st.get("network") and not self.st.get("vpn"):
+            return
+        for s, (url, enabled) in list(self.st.get("network", {}).items()):
+            m = re.search(r"URL: (.*)\n", tool(NETWORKSETUP, "-getautoproxyurl", s))
+            if m and m[1].endswith("/askesis.pac"):  # not if you've changed it since
+                tool(NETWORKSETUP, "-setautoproxyurl", s, url or " ")
+                tool(NETWORKSETUP, "-setautoproxystate", s, "on" if enabled else "off")
+        for key in self.st.get("vpn", []):
+            if "askesis.pac" in tool(SCUTIL, text=f"show {key}\n"):
+                tool(SCUTIL, text=f"d.init\nget {key}\nd.remove ProxyAutoConfigEnable\nd.remove ProxyAutoConfigURLString\nset {key}\n")
+        self.st.pop("network", None)
+        self.st.pop("vpn", None)
+        save(self.st)
+        log("network settings are back to what they were")
+
+
+# Apps with a web engine inside that aren't browsers.
+EMBEDDED = {"Electron Framework.framework", "Chromium Embedded Framework.framework", "QtWebEngineCore.framework", "nwjs Framework.framework"}
+NOT_BROWSERS = {"org.zotero.zotero", "org.mozilla.thunderbird", "com.googlecode.mactlmgr.tlu", "com.cmuxterm.app"}
+_engines: dict = {}
+
+
+def is_browser(app: str) -> bool:
+    """Whether an app has a whole Chrome or Firefox engine inside: judged by what's there, not by its name. Safari and
+    browsers built on it have no proxy settings of their own, so they follow this Mac's."""
+    c = Path(app) / "Contents"
+    try:
+        stamp = os.lstat(c / "Info.plist").st_mtime
+    except OSError:
+        return False
+    if _engines.get(app, (None,))[0] != stamp:
+        _engines[app] = (stamp, bundle_id(app) not in NOT_BROWSERS and _has_engine(c))
+    return _engines[app][1]
+
+
+def _has_engine(c: Path) -> bool:
+    try:
+        if (c / "MacOS/XUL").exists() or (c / "Frameworks/XUL.framework").exists():
+            return True
+        for fw in list((c / "Frameworks").glob("*.framework"))[:300]:
+            if fw.name not in EMBEDDED and not fw.is_symlink() and any(fw.glob("Versions/*/Helpers/*.app")) and not _electron(fw):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _electron(fw: Path) -> bool:
+    """An Electron app whose engine has another name."""
+    marker, tail = b"ELECTRON_RUN_AS_NODE", b""
+    try:
+        with os.fdopen(os.open(fw / fw.stem, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return False
+            while True:
+                chunk = f.read(8 << 20)
+                if not chunk:
+                    return False
+                if marker in tail + chunk:
+                    return True
+                tail = chunk[-len(marker):]
+    except OSError:
+        return False
+
+
+def browser_programs() -> dict:
+    """Every running part of every browser: {pid: (the app, whether this is the app's main program)}."""
+    out = {}
+    for pid, path in programs():
+        i = path.find(".app/Contents/")
+        app = path[:i + 4]
+        if i > 0 and path.startswith(ONLY_UNDER) and not path.startswith("/System/") and (
+                is_browser(app) if not TEST_PORT else bundle_id(app).startswith("local.askesis.test")):
+            out[pid] = (app, path.startswith(app + "/Contents/MacOS/"))
+    return out
+
+
+def connections(pids: list) -> list:
+    """Where these programs are connected to: [(pid, address, port)]."""
+    out, pid = [], 0
+    if pids:
+        for ln in tool("/usr/sbin/lsof", "-nP", "-w", "-a", "-iTCP", "-sTCP:SYN_SENT,ESTABLISHED", "-p", ",".join(map(str, pids)), "-Fpn").splitlines():
+            if ln[:1] == "p" and ln[1:].isdigit():
+                pid = int(ln[1:])
+            elif ln[:1] == "n" and "->" in ln:
+                host, _, port = ln.split("->", 1)[1].rpartition(":")
+                if port.isdigit():
+                    out.append((pid, host.strip("[]").split("%")[0], int(port)))
+    return out
+
+
+_probed: dict = {}
+
+
+def is_proxy(host: str, port: int) -> bool:
+    """Whether something on this Mac or the local network is a proxy (and not, say, a website you're building)."""
+    seen = _probed.get((host, port))
+    if seen and time.monotonic() - seen[0] < 300:
+        return seen[1]
+    found = False
+    for hello in (b"\x05\x01\x00", b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"):
+        try:
+            with socket.create_connection((host, port), 0.5) as c:
+                c.settimeout(2 if hello[0] != 5 else 0.5)
+                c.sendall(hello)
+                got = c.recv(2048)
+        except OSError:
+            continue
+        head = got.lower()
+        if hello[0] == 5 and got[:1] == b"\x05" and len(got) == 2 or hello[0] != 5 and re.match(rb"http/1\.[01] (200|407)", head) and (
+                b" 407" in head[:13] or not re.search(rb"\ncontent-(type|length):|\ntransfer-encoding:", head)):
+            found = True
+            break
+    if len(_probed) > 500:
+        _probed.clear()
+    _probed[(host, port)] = (time.monotonic(), found)
+    return found
+
+
+# Services that only look names up. Browsers ask them directly ("secure DNS"), but the pages still go through the filter.
+LOOKUPS = [ipaddress.ip_network(x) for x in (
+    "1.1.1.0/24", "1.0.0.0/24", "8.8.8.0/24", "8.8.4.0/24", "9.9.9.0/24", "149.112.112.0/24", "208.67.220.0/24", "208.67.222.0/24", "185.228.168.0/23",
+    "94.140.14.0/23", "45.90.28.0/22", "2606:4700:4700::/48", "2001:4860:4860::/48", "2620:fe::/48", "2620:119::/32", "2a10:50c0::/32", "2a07:a8c0::/31")]
+
+
+def goes_around(host: str, port: int, filter_at: tuple) -> bool:
+    if (host, port) == filter_at:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if port in (443, 853) and any(ip in net for net in LOOKUPS if net.version == ip.version):
+        return False
+    return ip.is_global or is_proxy(str(ip), port)
+
+
+class Web:
+    """Keeps the web filter running, and every browser behind it."""
+
+    def __init__(self, st: dict):
+        self.st, self.network, self.proc, self.sock, self.at = st, Network(st), None, None, None
+        self.given, self.since, self.next_try, self.next_look, self.strikes = None, 0.0, 0.0, 0.0, {}
+
+    def _listen(self) -> None:
+        if not TEST_PORT:
+            tool("/sbin/ifconfig", "lo0", "inet", LOOP4, "netmask", "255.255.255.255", "alias")
+        for port in WEB_PORTS:
+            s = socket.socket()
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1" if TEST_PORT else LOOP4, port))
+                s.listen(512)
+                self.sock, self.at = s, s.getsockname()
+                return
+            except OSError as e:
+                s.close()
+                log(f"can't listen on port {port}: {e}")
+
+    def tell(self) -> None:
+        want = {"hosts": str(HOSTS), "lookup": ENV("ASKESIS_GUARD_LOOKUP", "") if TEST_PORT else "",
+                "upstream": "" if NO_NETWORK else own_proxy(proxies(), "%s:%d" % self.at)}
+        if want != self.given:
+            self.proc.stdin.write(json.dumps(want).encode() + b"\n")
+            self.proc.stdin.flush()
+            if want["upstream"] and self.given is not None:
+                log("the web filter now goes through your own proxy")
+            self.given = want
+
+    def tick(self, wanted: bool) -> None:
+        if not wanted:
+            self.stop()
+            return
+        if self.proc is None or self.proc.poll() is not None:
+            if time.monotonic() < self.next_try:
+                return
+            self.next_try, self.given = time.monotonic() + 3, None
+            try:
+                if self.sock is None:
+                    self._listen()
+                if self.sock is None:
+                    return
+                self.proc = subprocess.Popen([str(HOME / "askesis-tube"), "web", "-fds", str(self.sock.fileno())], stdin=subprocess.PIPE,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=[self.sock.fileno()], cwd="/", env={}, **nobody())
+                self.tell()
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                log(f"the web filter can't start: {e!r}")
+                return
+            self.since = self.since or time.monotonic()
+            log("web filter started")
+        if time.monotonic() >= self.next_look:
+            self.next_look = time.monotonic() + (0.5 if TEST_PORT else 6)
+            try:
+                self.tell()
+            except OSError:
+                return  # it has just stopped; the next round starts it again
+            if not NO_NETWORK and self.network.on("http://%s:%d/askesis.pac" % self.at):
+                log("this Mac's browsers now go through the web filter")
+        self.watch()
+
+    def watch(self) -> None:
+        """Cuts off a browser that connects to anything but the filter."""
+        now, on_for = time.monotonic(), time.monotonic() - self.since
+        parts = browser_programs()
+        caught = {}
+        for pid, host, port in connections(list(parts)):
+            if pid not in caught and goes_around(host, port, self.at):
+                caught[pid] = parts[pid]
+        for app in {a for a, _ in caught.values()}:
+            pids = [p for p, (a, _) in caught.items() if a == app]
+            alone = [p for p in pids if not caught[p][1]]  # the part that does the networking: a browser starts a new one by itself
+            if on_for < GRACE and alone:
+                self.end(alone)
+                continue
+            if len(alone) < len(pids) and on_for < GRACE * 8:  # connections from before the filter was on; Firefox has no separate part
+                continue
+            hits = self.strikes[app] = [t for t in self.strikes.get(app, []) if now - t < STRIKE_TIME] + [now]
+            if len(hits) < STRIKES and alone:
+                self.end(alone)
+                continue
+            self.end([p for p, (a, _) in parts.items() if a == app])
+            name = Path(app).stem[:80]
+            log(f"closed {name}: it went around the web filter")
+            self.st["around"] = {"name": name, "at": time.time()}
+            save(self.st)
+
+    @staticmethod
+    def end(pids: list) -> None:
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self.network.off() if not NO_NETWORK else None
+        if self.proc is not None:
+            self.end([self.proc.pid])
+            self.proc.wait()
+            log("web filter stopped")
+        if self.sock is not None:
+            self.sock.close()
+        if self.st.pop("around", None):
+            save(self.st)
+        self.proc = self.sock = self.at = self.given = None
+        self.since, self.next_look, self.strikes = 0.0, 0.0, {}
+
+
 # ------------------------------------------------------------------------------------------------ the loop
 class Guard:
     def __init__(self, clock: Clock | None = None):
         self.st, self.clock, self.tube, self.opener = load(), clock or Clock(), Tube(), Opener()
+        self.web = Web(self.st)
 
     def tick(self) -> None:
         now = self.clock.now()
@@ -521,6 +845,7 @@ class Guard:
             if len(self.st["locks"]) >= before and self.st["locks"]:
                 reset_browsers()
         close_apps(r["apps"], now)
+        self.web.tick(r["web"])
 
     def run(self) -> None:
         log(f"started, version {VERSION}")
@@ -588,6 +913,7 @@ def uninstall() -> None:
         sys.exit("A lock is on. You can remove this when it has ended.")
     launchctl("bootout", f"system/{LABEL}")
     apply_hosts([])
+    Network(load()).off()
     for kind, addr in (("inet", LOOP4), ("inet6", LOOP6)):
         subprocess.run(["/sbin/ifconfig", "lo0", kind, addr, "-alias"], capture_output=True, timeout=10)
     for p in (PLIST, HOME / "macguard.py", HOME / "askesis-tube", HOME / "tle", CERTS / "youtube.key", CERTS / "youtube.pem", CERTS / "root.pem", STATE):

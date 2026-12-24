@@ -12,6 +12,7 @@ struct MacProfile: Codable, Identifiable, Hashable {
     var channels = ""
     var items: [String] = []
     var extras: [Extra] = []
+    var web = false  // adult sites, in every browser
     var summary: String?
     var apps: [String]?
     // While it's locked:
@@ -27,9 +28,9 @@ struct MacProfile: Codable, Identifiable, Hashable {
     var usesDate: Bool { method == "drand" || method == "both" }
     var end: Date? { until.map { Date(timeIntervalSince1970: $0) } }
     var filters: Bool { youtube == "learning" || (youtube == "open" && items.contains("music")) }
-    var isEmpty: Bool { items.isEmpty && extras.isEmpty && youtube == "open" }
+    var isEmpty: Bool { items.isEmpty && extras.isEmpty && !web && youtube == "open" }
     var body: [String: Any] {
-        ["id": id, "name": name, "youtube": youtube, "channels": channels, "items": items,
+        ["id": id, "name": name, "youtube": youtube, "channels": channels, "items": items, "web": web,
          "extras": extras.map { ["id": $0.id, "name": $0.name, "site": $0.site] as [String: Any] }]
     }
 }
@@ -37,6 +38,8 @@ struct MacProfile: Codable, Identifiable, Hashable {
 struct MacStatus: Decodable {
     struct Item: Decodable, Identifiable { var key: String; var label: String; var id: String { key } }
     struct Other: Decodable, Identifiable { var id: String; var name: String; var until: Double; var method: String?; var puzzle: Double?; var progress: Double?; var solving: Bool?; var timer: PuzzleTimer? }  // locks whose profile is gone
+    struct Around: Decodable { var name: String }
+    var around: Around?  // a browser that was closed because it went around the web filter
     var service: Bool
     var outdated: Bool
     var profiles: [MacProfile]
@@ -211,6 +214,10 @@ struct MacView: View {
                                     UnlockPanel(progress: done, solving: o.solving == true, timer: o.timer) { model.solveMac(o.id, $0) }
                                 }
                             }
+                        }
+                        if let name = s.around?.name {
+                            Text("\(name) was closed: it went around the web filter. Turn off the VPN or proxy inside it. One in System Settings, or a VPN app, is fine.")
+                                .foregroundStyle(Ink.soft)
                         }
                         ForEach(s.guards) { lock in OtherLockRow(lock: lock) { model.mac("other-solve", ["id": lock.id, "do": $0]) } }
                     }
@@ -443,6 +450,7 @@ struct MacProfileSheet: View {
                         Toggle(item.label, isOn: Binding(get: { profile.items.contains(item.key) },
                                                          set: { if $0 { profile.items.append(item.key) } else { profile.items.removeAll { $0 == item.key } } }))
                     }
+                    Toggle("Adult Sites", isOn: $profile.web.animation(.smooth(duration: 0.2)))
                     ForEach(offered) { x in
                         Toggle(isOn: Binding(get: { profile.extras.contains(x) },
                                              set: { if $0 { profile.extras.append(x) } else { profile.extras.removeAll { $0 == x } } })) {
@@ -452,6 +460,10 @@ struct MacProfileSheet: View {
                     }
                 }
                 .padding(.vertical, 4)
+                if profile.web {
+                    Text("Adult sites are blocked in every browser, new ones too. VPN apps and a proxy in System Settings keep working, but not one inside a browser.")
+                        .foregroundStyle(Ink.soft).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 10) {
                     PencilField(title: "Add", text: $typed, prompt: "Any app, or example.com").onSubmit(add)
                     Button("Add") { add() }.controlSize(.small).disabled(word.isEmpty)

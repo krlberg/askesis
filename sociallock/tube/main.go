@@ -7,6 +7,7 @@
 //
 //	askesis-tube cert DIR      makes a certificate that is only good for YouTube, and throws its signing key away
 //	askesis-tube serve         reads one line of JSON (certificate, key, rules) on stdin, stops when stdin closes
+//	askesis-tube web           the web filter (web.go)
 package main
 
 import (
@@ -379,6 +380,32 @@ func hostOnly(h string) string {
 	return strings.ToLower(h)
 }
 
+func listeners(fds, listen string) ([]net.Listener, error) {
+	var ls []net.Listener
+	for _, n := range strings.FieldsFunc(fds, func(r rune) bool { return r == ',' }) {
+		fd, err := strconv.Atoi(n)
+		if err != nil {
+			return nil, err
+		}
+		l, err := net.FileListener(os.NewFile(uintptr(fd), "socket"))
+		if err != nil {
+			return nil, err
+		}
+		ls = append(ls, l)
+	}
+	if listen != "" {
+		l, err := net.Listen("tcp", listen)
+		if err != nil {
+			return nil, err
+		}
+		ls = append(ls, l)
+	}
+	if len(ls) == 0 {
+		return nil, errors.New("nothing to listen on")
+	}
+	return ls, nil
+}
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fds := fs.String("fds", "", "already open listening sockets, like 3,4")
@@ -397,27 +424,9 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	var ls []net.Listener
-	for _, n := range strings.FieldsFunc(*fds, func(r rune) bool { return r == ',' }) {
-		fd, err := strconv.Atoi(n)
-		if err != nil {
-			return err
-		}
-		l, err := net.FileListener(os.NewFile(uintptr(fd), "socket"))
-		if err != nil {
-			return err
-		}
-		ls = append(ls, l)
-	}
-	if *listen != "" {
-		l, err := net.Listen("tcp", *listen)
-		if err != nil {
-			return err
-		}
-		ls = append(ls, l)
-	}
-	if len(ls) == 0 {
-		return errors.New("nothing to listen on")
+	ls, err := listeners(*fds, *listen)
+	if err != nil {
+		return err
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	// macOS's own list of authorities, from its file: it doesn't include the certificate made here, or any other added one.
@@ -496,8 +505,10 @@ func main() {
 		err = makeCert(os.Args[2])
 	case len(os.Args) >= 2 && os.Args[1] == "serve":
 		err = serve(os.Args[2:])
+	case len(os.Args) >= 2 && os.Args[1] == "web":
+		err = serveWeb(os.Args[2:])
 	default:
-		err = errors.New("usage: askesis-tube cert DIR | serve")
+		err = errors.New("usage: askesis-tube cert DIR | serve | web")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
