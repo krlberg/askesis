@@ -52,12 +52,6 @@ extension Font {
     static func text(_ size: CGFloat) -> Font { .custom("Skia-Regular", size: size) }
 }
 
-struct Paper: View {
-    var body: some View {
-        Ink.paper.overlay(Ink.tooth.resizable(resizingMode: .tile)).ignoresSafeArea().accessibilityHidden(true)
-    }
-}
-
 /// Repeatable random numbers: a line keeps its wobble when the window redraws.
 struct Dice {
     private var s: UInt64
@@ -236,7 +230,64 @@ struct Swipe: Shape {
 
 extension View {
     func highlighted(_ on: Bool = true, seed: UInt64 = 1) -> some View {
-        background { if on { Swipe(seed: seed).fill(Ink.highlighter).padding(.vertical, 1) } }
+        background { Highlight(on: on, seed: seed) }
+    }
+}
+
+private struct Highlight: View {
+    let on: Bool
+    let seed: UInt64
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        ZStack {
+            if on { Swipe(seed: seed).fill(Ink.highlighter).padding(.vertical, 1).transition(still ? .opacity : .drawn) }
+        }
+        .animation(.easeOut(duration: 0.26), value: on)
+    }
+}
+
+// MARK: - Drawn as you watch
+
+/// Shows something from the left, the way a hand would draw it.
+struct Wipe: ViewModifier, Animatable {
+    var part: Double
+    nonisolated var animatableData: Double { get { part } set { part = newValue } }
+    func body(content: Content) -> some View {
+        content.mask { GeometryReader { g in Rectangle().frame(width: max(0, (g.size.width + 28) * part), height: g.size.height + 28).offset(x: -14, y: -14) } }
+    }
+}
+
+extension AnyTransition {
+    /// Drawn from left to right, rubbed out all at once.
+    static var drawn: AnyTransition { .asymmetric(insertion: .modifier(active: Wipe(part: 0), identity: Wipe(part: 1)), removal: .opacity) }
+}
+
+/// The line under a heading, drawn when the page opens.
+struct Underline: View {
+    var seed: UInt64 = 12
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var there = false
+    var body: some View {
+        Rule(width: 1.8, seed: seed).fill(Ink.lead).frame(height: 5).modifier(Wipe(part: there || still ? 1 : 0))
+            .onAppear { withAnimation(.timingCurve(0.3, 0.1, 0.2, 1, duration: 0.5)) { there = true } }
+    }
+}
+
+/// Something under the cursor is gone over with the pencil a few times, and never quite the same way. `content` gets the
+/// number of the drawing.
+struct Boil<Content: View>: View {
+    let on: Bool
+    @ViewBuilder let content: (UInt64) -> Content
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var drawing: UInt64 = 0
+    var body: some View {
+        content(drawing * 17).task(id: on) {
+            guard on, !still else { return }
+            for _ in 0..<5 {
+                drawing = (drawing + 1) % 3
+                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+            }
+        }
     }
 }
 
@@ -312,8 +363,9 @@ struct MarkView: View {
     var size: CGFloat = 18
     var weight = 1.0
     var colour: UInt32? = nil  // shaded in with this pencil
+    var seed: UInt64 = 1
     var body: some View {
-        MarkShape(mark: mark, weight: weight)
+        MarkShape(mark: mark, weight: weight, seed: seed)
             .fill(mark == .warning ? AnyShapeStyle(Ink.red) : mark == .ok ? AnyShapeStyle(Ink.crayon(Ink.green)) : AnyShapeStyle(Ink.lead))
             .background { if let colour { Shade(colour: colour, seed: UInt64(colour)).padding(-size * 0.03).offset(x: size * 0.07, y: size * 0.07) } }
             .frame(width: size, height: size)
@@ -331,148 +383,6 @@ struct PencilLabel: LabelStyle {
             configuration.icon.padding(.top, -1)
             configuration.title.fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-/// Epictetus, who taught askesis. In the app he's a flipbook: he blinks, looks over at you now and then, and smiles
-/// when something went well. Don't touch his nose.
-@MainActor final class Epictetus: ObservableObject {
-    static let shared = Epictetus()
-    @Published fileprivate(set) var smiles = 0
-    fileprivate var smiledAt = Date.distantPast
-    static func smile() { shared.smiledAt = Date(); shared.smiles += 1 }
-
-    private static var pages: [String: NSImage] = [:]
-    /// The drawing at the size it's shown (he's `height` tall), so nothing has to be resized when he blinks.
-    fileprivate static func page(_ name: String, height: CGFloat) -> NSImage? {
-        let key = "\(name) \(Int(height))"
-        if let p = pages[key] { return p }
-        guard let u = Bundle.main.url(forResource: name, withExtension: "heic", subdirectory: "Faces"), let p = unpacked(u, height) else { return nil }
-        pages[key] = p
-        return p
-    }
-
-    /// Unpacked once, into plain pixels. Left to itself macOS may unpack the file again every time he blinks.
-    private static func unpacked(_ u: URL, _ height: CGFloat) -> NSImage? {
-        guard let f = CGImageSourceCreateWithURL(u as CFURL, nil), let i = CGImageSourceCreateImageAtIndex(f, 0, nil), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        let k = min(1, height * 2 / 513)  // two pixels to a point; he's 513 pixels tall in the files, and what he holds matches
-        let w = Int((CGFloat(i.width) * k).rounded()), h = Int((CGFloat(i.height) * k).rounded())
-        guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-        c.interpolationQuality = .high
-        c.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return c.makeImage().map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-    }
-}
-
-struct Portrait: View {
-    enum Item: String { case phone = "Phone", tablet = "Tablet", laptop = "Laptop" }
-    var size: CGFloat  // his height, hat included
-    var asleep = false
-    var holding: Item?
-    @ObservedObject private var him = Epictetus.shared
-    @Environment(\.accessibilityReduceMotion) private var still
-    @State private var turn = 3   // 0 looks at you, 3 is how he sits, 4 looks away
-    @State private var eyes = 2   // 0 closed, 2 open
-    @State private var smile = 0  // 0...2
-    @State private var seen = false
-    @State private var sneeze = 0  // 0...6
-    @State private var sneezes = 0
-    @State private var tap = false  // which of his fingers are down
-
-    var body: some View {
-        Group {
-            if let i = Epictetus.page(page, height: size) {
-                Image(nsImage: i).resizable()
-                    .overlay(alignment: .top) {  // the laptop and the tablet hang a little below him
-                        if let h = holding.flatMap({ Epictetus.page($0.rawValue + ($0 == .laptop && tap ? "-typing" : ""), height: size) }) { Image(nsImage: h).resizable().aspectRatio(h.size, contentMode: .fill) }
-                    }
-            } else {
-                MarkView(mark: .person, size: size * 0.6)
-            }
-        }
-        .frame(width: size * 704 / 876, height: size)
-        .contentShape(Rectangle())
-        .onHover { seen = $0 }
-        .overlay(alignment: .topLeading) { if !asleep { nose } }
-        .task(id: [him.smiles, seen ? 1 : 0, asleep ? 1 : 0, sneezes]) { await live() }
-        .task { if holding == .laptop && !still { await type() } }
-        .accessibilityHidden(true)
-    }
-
-    private func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
-
-    private var page: String {
-        if sneeze > 0 { return "Face-sneeze\(sneeze)" }
-        if smile > 0 { return "Face-smile\(smile)-eyes\(eyes)" }
-        return "Face-turn\(turn)-eyes\(asleep ? 0 : eyes)"
-    }
-
-    /// It's a button (or a click there would drag the window), and it moves when he turns.
-    private var nose: some View {
-        let middle = 0.539 + Double(turn - 3) * 0.03
-        return Button(action: achoo) { Color.clear.contentShape(Ellipse()) }.buttonStyle(.plain).focusable(false)
-            .frame(width: size * 0.19, height: size * 0.2)
-            .offset(x: size * (middle - 0.095), y: size * 0.426)
-    }
-
-    private func achoo() {
-        guard !asleep, sneeze == 0 else { return }
-        Task {
-            await look(0)
-            for (page, time) in [(1, 0.16), (2, 0.14), (3, 0.42), (4, 0.2), (5, 0.1), (6, 0.5)] { sneeze = page; await wait(time) }
-            turn = 0; eyes = 2; smile = 0; sneeze = 0
-            sneezes += 1  // back to normal
-        }
-    }
-
-    /// He writes a few words, thinks, and writes on.
-    private func type() async {
-        while !Task.isCancelled {
-            await wait(.random(in: 1.2...4))
-            for _ in 0..<Int.random(in: 8...26) where !Task.isCancelled && sneeze == 0 && (NSApp.isActive || isDemo) {
-                tap.toggle()
-                await wait(.random(in: 0.08...0.19))
-            }
-        }
-    }
-
-    private func live() async {
-        if asleep { return }
-        if smile > 0 { smile = 0 }
-        eyes = 2
-        if Date().timeIntervalSince(him.smiledAt) < 1 { await beam() }
-        if still { return }
-        await look(seen ? 0 : 3)
-        while !Task.isCancelled {
-            await wait(.random(in: 2.4...6))
-            if Task.isCancelled { return }
-            if !NSApp.isActive && !isDemo { continue }  // nobody is looking
-            await blink()
-            if !seen && Int.random(in: 0..<3) == 0 {
-                await look([0, 0, 1, 4].randomElement()!)
-                await wait(.random(in: 1.2...2.6))
-                await blink()
-                await look(3)
-            }
-        }
-    }
-
-    private func blink() async {
-        for e in [1, 0, 1, 2] { if Task.isCancelled { return }; eyes = e; await wait(e == 0 ? 0.07 : 0.045) }
-    }
-
-    private func look(_ to: Int) async {
-        while turn != to && !Task.isCancelled { turn += to > turn ? 1 : -1; await wait(0.075) }
-    }
-
-    private func beam() async {
-        if still { turn = 3 } else { await look(3) }
-        for s in [1, 2] { if Task.isCancelled { return }; smile = s; await wait(0.08) }
-        await wait(0.9)
-        if !still { await blink() }
-        await wait(1.1)
-        for s in [1, 0] { if Task.isCancelled { return }; smile = s; await wait(0.08) }
     }
 }
 
@@ -508,26 +418,26 @@ struct PencilButton: ButtonStyle {
                     case .plain:
                         ZStack {
                             Hatch(gap: c.isPressed ? 3.4 : 5.5, width: 1.2, seed: seed).fill(Ink.paleLead).clipShape(RoundedRectangle(cornerRadius: 9).inset(by: 2))
-                                .opacity(hot ? 1 : 0)
-                            Frame(seed: seed).fill(Ink.lead)
+                                .modifier(Wipe(part: hot ? 1 : 0))
+                            Boil(on: hot) { Frame(seed: seed &+ $0).fill(Ink.lead) }
                         }
                     case .shaded:
                         ZStack {
                             RoundedRectangle(cornerRadius: 9).inset(by: 1.5).fill(Color(hex: hot ? 0x1C1C1E : 0x3A3A3D))
                             Hatch(gap: 3.6, width: 1.9, seed: seed).fill(Color(hex: 0x1C1C1E, opacity: 0.55)).clipShape(RoundedRectangle(cornerRadius: 9).inset(by: 1.5))
-                            Frame(width: 2, seed: seed).fill(Ink.lead)
+                            Boil(on: hot) { Frame(width: 2, seed: seed &+ $0).fill(Ink.lead) }
                         }
                     case .link:
                         Rule(width: hot ? 1.8 : 1.1, seed: seed).fill(Ink.lead).frame(height: 4).frame(maxHeight: .infinity, alignment: .bottom)
                     case .bare:
-                        MarkShape(mark: .circle, seed: seed).fill(Ink.paleLead).opacity(hot ? 1 : 0)
+                        Boil(on: hot) { MarkShape(mark: .circle, seed: seed &+ $0).fill(Ink.paleLead) }.opacity(hot ? 1 : 0)
                     }
                 }
                 .opacity(enabled ? 1 : 0.5)
                 .offset(y: c.isPressed ? 0.8 : 0)
                 .contentShape(Rectangle())
                 .onHover { over = $0 }
-                .animation(.easeOut(duration: 0.12), value: over)
+                .animation(.easeOut(duration: 0.18), value: over)
         }
     }
 }
@@ -559,12 +469,13 @@ struct TwoLines<L: View>: View {
 struct TickBox: View {
     let on: Bool
     var seed: UInt64 = 2
+    @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
         ZStack {
             Frame(radius: 3, width: 1.5, seed: seed).fill(Ink.lead).frame(width: 18, height: 18)
             if on {
                 MarkShape(mark: .tick, weight: 1.9, seed: seed).fill(Ink.crayon(Ink.green)).frame(width: 21, height: 21).offset(x: 3, y: -4)
-                    .transition(.opacity)
+                    .transition(still ? .opacity : .drawn)
             }
         }
         .frame(width: 22, height: 22)
@@ -574,7 +485,7 @@ struct TickBox: View {
 
 struct PencilToggle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Button { withAnimation(.easeOut(duration: 0.15)) { configuration.isOn.toggle() } } label: {
+        Button { withAnimation(.easeOut(duration: 0.22)) { configuration.isOn.toggle() } } label: {
             HStack(alignment: .top, spacing: 10) {
                 TickBox(on: configuration.isOn)
                 TwoLines(label: configuration.label)
@@ -871,12 +782,14 @@ struct PencilDate: View {
 /// How far along, shaded in.
 struct PencilBar: View {
     let fraction: Double
+    var busy = false  // a pencil is at it
     var body: some View {
         GeometryReader { g in
             Hatch(gap: 3, width: 1.9, seed: 5).fill(Ink.crayon(0x3F78BD))
                 .clipShape(RoundedRectangle(cornerRadius: 4).inset(by: 2))
                 .mask(alignment: .leading) { Rectangle().frame(width: g.size.width * min(1, max(0.02, fraction))) }
                 .overlay(Frame(radius: 4, width: 1.2, seed: 5).fill(Ink.lead))
+                .overlay(alignment: .topLeading) { if busy { Scribbling().offset(x: g.size.width * min(1, max(0.02, fraction)) - 3, y: -15) } }
         }
         .frame(width: 64, height: 13)
         .accessibilityElement()
@@ -948,20 +861,38 @@ struct PencilWait: View {
 
 /// Every form in the app: headings with a line under them, rows with fainter lines between, notes underneath.
 struct PencilForm: FormStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        ScrollView {
+    func makeBody(configuration: Configuration) -> some View { Page(content: configuration.content) }
+
+    private struct Page: View {
+        let content: Configuration.Content
+        @Environment(\.seaside) private var seaside
+        var body: some View {
+            if seaside {  // at the bottom of a short page, and after the last line of a long one
+                GeometryReader { g in
+                    scroll { VStack(spacing: 0) { sections; Spacer(minLength: 0); Sea() }.frame(minHeight: g.size.height) }
+                }
+            } else {
+                scroll { sections }
+            }
+        }
+
+        private var sections: some View {
             VStack(alignment: .leading, spacing: 24) {
-                Group(sections: configuration.content) { sections in
+                Group(sections: content) { sections in
                     ForEach(sections) { PencilSection(section: $0) }
                 }
             }
             .padding(.horizontal, 30).padding(.vertical, 16)
             .frame(maxWidth: 680).frame(maxWidth: .infinity)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .mask { VStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14) } }
-        .labeledContentStyle(PencilRow())
-        .toggleStyle(PencilToggle())
+
+        private func scroll(@ViewBuilder _ all: () -> some View) -> some View {
+            ScrollView { all() }
+                .scrollBounceBehavior(.basedOnSize)
+                .mask { VStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14) } }
+                .labeledContentStyle(PencilRow())
+                .toggleStyle(PencilToggle())
+        }
     }
 }
 
@@ -972,7 +903,7 @@ private struct PencilSection: View {
             if !section.header.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     section.header.font(.hand(20)).foregroundStyle(Ink.dark).accessibilityAddTraits(.isHeader)
-                    Rule(width: 1.8, seed: 12).fill(Ink.lead).frame(height: 5)
+                    Underline()
                 }
                 .padding(.bottom, 2)
             }
@@ -1009,11 +940,12 @@ struct Poster<Drawing: View, Actions: View>: View {
 }
 
 extension View {
-    /// Puts a window or sheet on paper, with every control drawn in pencil.
-    func onPaper() -> some View {
+    /// Puts a window or sheet on paper, with every control drawn in pencil. Only the window's own paper is `folded`, and ends at the sea.
+    func onPaper(folded: Bool = false) -> some View {
         self.font(.text(15)).foregroundStyle(Ink.dark).tint(Ink.dark)
             .buttonStyle(.pencil).formStyle(PencilForm()).labelStyle(PencilLabel())
-            .background(Paper())
+            .background(Paper(folded: folded))
             .environment(\.colorScheme, .light)
+            .environment(\.seaside, folded)
     }
 }

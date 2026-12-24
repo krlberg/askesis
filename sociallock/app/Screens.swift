@@ -32,7 +32,7 @@ struct RootView: View {
             }
         }
         .navigationTitle("Askesis")
-        .onPaper()
+        .onPaper(folded: true)
         .frame(minWidth: 520, minHeight: 480)
         .alert(model.errorTitle, isPresented: Binding(get: { model.showingError && !model.anySheetOpen },
                                                       set: { model.showingError = $0 })) {
@@ -201,6 +201,7 @@ extension TabHeader where Beside == EmptyView {
 struct AccountRow: View {
     @EnvironmentObject var model: AppModel
     let key: String
+    @State private var over = false
 
     var body: some View {
         let list = model.vaultName(for: key) == "backup" ? model.backup : model.main
@@ -208,7 +209,7 @@ struct AccountRow: View {
         let p = list.platform(key)
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 13) {
-                PlatformTile(platform: p, size: 27)
+                Boil(on: over) { PlatformTile(platform: p, size: 27, seed: 1 + $0) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(p.label).font(.text(16.5)).lineLimit(1)
                     if let sub = subtitle(info) {
@@ -224,6 +225,8 @@ struct AccountRow: View {
                     .padding(.leading, 40)
             }
         }
+        .contentShape(Rectangle())
+        .onHover { over = $0 }
         .contextMenu { RowMenuItems(key: key) }
     }
 
@@ -399,9 +402,9 @@ struct RowMenuItems: View {
 /// A puzzle-sealed account: how much of its puzzle this Mac has solved.
 struct PuzzleProgress: View {
     let fraction: Double
-    var big = false
+    var solving = false
     var body: some View {
-        PencilBar(fraction: fraction)
+        PencilBar(fraction: fraction, busy: solving)
             .help("Unlocking: \(Int(fraction * 100))% of the puzzle solved")
     }
 }
@@ -601,6 +604,7 @@ struct SetupView: View {
                 .disabled(model.busy)
                 .keyboardShortcut(.defaultAction)
         }
+        .background(alignment: .bottom) { Sea() }
     }
 }
 
@@ -889,5 +893,6 @@ struct LockScreen: View {
                 .keyboardShortcut(.defaultAction)
             if model.status?.protection.state == "locked" { Button("Use Recovery Key…") { model.recovering = true }.buttonStyle(.underlined) }
         }
+        .background(alignment: .bottom) { Sea() }
     }
 }

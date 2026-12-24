@@ -13,9 +13,10 @@ extension Color {
 struct PlatformTile: View {
     let platform: Platform
     var size: CGFloat = 24
+    var seed: UInt64 = 1
     var body: some View {
         if let mark = platform.mark {
-            MarkView(mark: mark, size: size, colour: platform.pencil)
+            MarkView(mark: mark, size: size, colour: platform.pencil, seed: seed)
         } else {
             Text(platform.letter).font(.hand(size * 0.85)).frame(width: size, height: size)
                 .background { Shade(colour: platform.pencil, seed: platform.key.seed).offset(x: size * 0.07, y: size * 0.07) }.accessibilityHidden(true)

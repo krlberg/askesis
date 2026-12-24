@@ -41,7 +41,7 @@ struct UnlockPanel: View {
 
     var body: some View {
         HStack(spacing: 11) {
-            PuzzleProgress(fraction: progress)
+            PuzzleProgress(fraction: progress, solving: solving)
             VStack(alignment: .leading, spacing: 0) {
                 if solving, let from = timer?.from {
                     TimelineView(.periodic(from: Date(timeIntervalSince1970: from), by: 1)) { t in clock(t.date.timeIntervalSince1970 - from) }

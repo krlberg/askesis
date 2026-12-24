@@ -104,5 +104,5 @@ for t in protect offloaded safety dates ui e2e phone others mac mac_seals; do py
 | `sociallock/mac.py` | Mac profiles and locks |
 | `sociallock/macguard.py` | The background service that does the blocking |
 | `sociallock/tube/` | The YouTube filter and the web filter (Go, standard library only) |
-| `sociallock/app/` | The SwiftUI app; `Pencil.swift` draws every line in it |
+| `sociallock/app/` | The SwiftUI app; `Pencil.swift` draws every line in it, `Epictetus.swift` moves him, `Scenery.swift` is the paper and the sea |
 | `tests/` | End-to-end checks |

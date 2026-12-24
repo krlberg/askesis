@@ -2,7 +2,8 @@
 // white paper tile (Apple's icon grid). An original drawing, stroke by stroke; the same every time it's built.
 // Usage: make_icon <out.iconset> [folder]   (the folder gets Portrait.heic, the drawing alone, and Face-*.heic, the
 // same drawing in other poses, so that in the app he can blink, turn his head and smile; Phone.heic,
-// Tablet.heic and Laptop*.heic are laid over those)
+// Tablet.heic and Laptop*.heic are laid over those. Head-*.heic are the poses he looks around with: his irises are
+// left out, and Heads.json says where they go, so the app can draw them wherever he's looking)
 import Cocoa
 
 func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
@@ -44,6 +45,8 @@ func pts(_ v: [CGFloat]) -> [P] { stride(from: 0, to: v.count - 1, by: 2).map { 
 /// What his face is doing.
 struct Pose {
     var turn: CGFloat = 0   // radians: below 0 he turns towards you, above 0 away
+    var pitch: CGFloat = 0  // radians: below 0 he looks up, above 0 down
+    var iris = true
     var eyes: CGFloat = 1   // 1 open, 0 closed
     var smile: CGFloat = 0  // 0...1
     var nod: CGFloat = 0    // radians: below 0 the head tips back
@@ -61,19 +64,21 @@ final class Pencil {
     var dice = Dice(s: 1135)
     var turn: CGFloat = 0  // set while drawing the head
     var nod: CGFloat = 0
+    var pitch: CGFloat = 0
     var loose = CGAffineTransform.identity  // for the hat, when it isn't sitting on the head
     var lift: CGFloat = 0  // how far the part being drawn sticks out of the face
     var ball: CGFloat = 215  // half its width
+    var eyes: [(middle: P, half: CGFloat, near: Bool, lids: [P])] = []  // as they were drawn, before turning
     init(_ ctx: CGContext, bold: CGFloat) { self.ctx = ctx; self.bold = bold }
 
     /// Where a point of the head goes when it turns: the head is treated as a ball, seen from the front.
     func turned(_ point: P) -> P {
         let p = point.applying(loose)
-        if turn == 0 && nod == 0 { return p }
+        if turn == 0 && nod == 0 && pitch == 0 { return p }
         let middle: CGFloat = 480, u = max(-1, min(1, (p.x - middle) / ball))
         let near = (1 - u * u) * 190 + lift
         let x = middle + (p.x - middle) * cos(turn) + near * sin(turn)
-        let lean = turn * 0.07 + nod, dx = x - 440, dy = p.y - 720  // and it leans a little, from the neck
+        let lean = turn * 0.07 + nod, dx = x - 440, dy = p.y + near * sin(pitch) - 720  // and it leans a little, from the neck
         return P(x: 440 + dx * cos(lean) - dy * sin(lean), y: 720 + dx * sin(lean) + dy * cos(lean))
     }
 
@@ -154,7 +159,7 @@ func portrait(_ p: Pencil, small: Bool, pose: Pose = Pose()) {
     if !small { p.hatch([324, 560, 392, 600, 420, 730, 420, 830, 344, 780], angle: 1.0, gap: 12, dark: 0.45) }
 
     // everything from here on turns with the head
-    p.turn = pose.turn; p.nod = pose.nod
+    p.turn = pose.turn; p.nod = pose.nod; p.pitch = pose.pitch
     p.dice = Dice(s: 71)
     // the far side of the face: forehead, eye socket, cheekbone
     p.contour([650, 286, 662, 326, 668, 372, 664, 404, 656, 428, 664, 456, 674, 486, 672, 524, 662, 564, 656, 600], width: small ? 7 : 5, dark: 0.85)
@@ -271,6 +276,8 @@ func portrait(_ p: Pencil, small: Bool, pose: Pose = Pose()) {
         let above = curve(pts(q([-1.2, upper[0], -0.46, upper[1] + 2, 0.1, upper[2] + 2, 0.6, upper[3] + 2, 1.2, upper[4]])))
         let below = curve(pts(q([1.2, 12, 0.3, 21 - up, -0.3, 20 - up, -1.2, 12])))
         lid.addLines(between: (above + below).map(p.turned)); lid.closeSubpath()
+        p.eyes.append((c, w, near, above + below))
+        guard pose.iris else { return }
         p.ctx.saveGState(); p.ctx.addPath(lid); p.ctx.clip()
         for k in 0..<(small ? 6 : 12) {
             let r = 11.5 * (1 - CGFloat(k) / 14)
@@ -356,7 +363,7 @@ func portrait(_ p: Pencil, small: Bool, pose: Pose = Pose()) {
                  width: small ? 5 : 2.9, dark: 0.48 + p.dice.around(0.1))
     }
     if pose.spray {
-        p.turn = 0; p.nod = 0; p.lift = 0
+        p.turn = 0; p.nod = 0; p.pitch = 0; p.lift = 0
         for (k, a) in [-0.42, -0.16, 0.1, 0.36, 0.62].enumerated() {
             let from: CGFloat = k % 2 == 0 ? 168 : 150, to: CGFloat = k % 2 == 0 ? 262 : 226, o = P(x: 560, y: 610), a = CGFloat(a)
             p.stroke(curve([P(x: o.x + cos(a) * from, y: o.y + sin(a) * from), P(x: o.x + cos(a) * to, y: o.y + sin(a) * to)]), width: 6, dark: 0.75)
@@ -519,7 +526,7 @@ func holding(_ p: Pencil, _ item: Item) {
 }
 
 /// The pencil layer on its own: strokes, broken up by the grain of the paper.
-func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose(), only item: Item? = nil) -> CGImage? {
+func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose(), only item: Item? = nil, then: (Pencil) -> Void = { _ in }) -> CGImage? {
     let small = px <= 32, cs = CGColorSpace(name: CGColorSpace.sRGB)!
     let size = max(px, small ? px * 4 : px)
     guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: cs,
@@ -530,7 +537,9 @@ func drawing(_ px: Int, tile: CGPath?, pose: Pose = Pose(), only item: Item? = n
     let zoom: CGFloat = small ? 1.04 : tile == nil ? 0.9 : 0.87
     ctx.translateBy(x: 512, y: 512); ctx.scaleBy(x: zoom, y: zoom); ctx.translateBy(x: small ? -478 : -482, y: small ? -432 : tile == nil ? -492 : -485)
     if let item { holding(Pencil(ctx, bold: 1), item) } else {
-        portrait(Pencil(ctx, bold: small ? 2.3 : px <= 64 ? 1.45 : px <= 128 ? 1.2 : 1), small: small, pose: pose)
+        let p = Pencil(ctx, bold: small ? 2.3 : px <= 64 ? 1.45 : px <= 128 ? 1.2 : 1)
+        portrait(p, small: small, pose: pose)
+        then(p)
     }
     if px >= 256, let d = ctx.data?.bindMemory(to: UInt8.self, capacity: size * size * 4) {
         var dice = Dice(s: 50)
@@ -597,17 +606,64 @@ for (name, px) in [("16x16", 16), ("16x16@2x", 32), ("32x32", 32), ("32x32@2x", 
 }
 if CommandLine.arguments.count > 2 {
     let folder = URL(fileURLWithPath: CommandLine.arguments[2])
-    func save(_ name: String, _ px: Int, _ pose: Pose, _ item: Item?) {
+    func cut(_ px: Int, _ item: Item?) -> CGRect {
         let u = CGFloat(px) / 1024
-        guard let d = drawing(px, tile: nil, pose: pose, only: item)?.cropping(to: CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: ((item == nil || item == .phone ? 876 : 946) * u).rounded())) else { return }  // the laptop hangs a little lower
+        return CGRect(x: (150 * u).rounded(), y: (78 * u).rounded(), width: (704 * u).rounded(), height: ((item == nil || item == .phone ? 876 : 946) * u).rounded())  // the laptop hangs a little lower
+    }
+    func write(_ name: String, _ d: CGImage, _ quality: Double = 0.9) {
         // HEIC looks the same here and takes a fraction of the space of PNG
         guard let f = CGImageDestinationCreateWithURL(folder.appendingPathComponent(name + ".heic") as CFURL, "public.heic" as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(f, d, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        CGImageDestinationAddImage(f, d, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         CGImageDestinationFinalize(f)
     }
+    func save(_ name: String, _ px: Int, _ pose: Pose, _ item: Item?) {
+        if let d = drawing(px, tile: nil, pose: pose, only: item)?.cropping(to: cut(px, item)) { write(name, d) }
+    }
+
+    // Looking around: every way he can hold his head, without irises. Of a blink only the eyes are kept, to lay over it.
+    let turns: [CGFloat] = (-10...4).map { CGFloat($0) * 0.05 }, pitches: [CGFloat] = (-2...2).map { CGFloat($0) * 0.07 }
+    let px = 600, whole = cut(px, nil), lock = NSLock()
+    var heads: [String: Any] = [:]
+    DispatchQueue.concurrentPerform(iterations: turns.count * pitches.count) { n in
+        let t = n % turns.count, v = n / turns.count, name = "Head-\(t)-\(v)"
+        var eyes: [[String: Any]] = [], patch = CGRect.null, nose = [CGFloat]()
+        /// From the drawing's own measure to a part of the picture: 0...1 across, and down in the same measure.
+        func place(_ p: P) -> P {
+            let u = CGFloat(px) / 1024
+            return P(x: (((p.x - 482) * 0.9 + 512) * u - whole.minX) / whole.width, y: (((p.y - 492) * 0.9 + 512) * u - whole.minY) / whole.width)
+        }
+        func face(_ open: CGFloat, _ then: (Pencil) -> Void = { _ in }) -> CGImage? {
+            drawing(px, tile: nil, pose: Pose(turn: turns[t], pitch: pitches[v], iris: false, eyes: open), then: then)?.cropping(to: whole)
+        }
+        func round(_ v: CGFloat) -> CGFloat { (v * 10_000).rounded() / 10_000 }
+        func lids(_ p: Pencil) -> [[CGFloat]] { p.eyes.map { $0.lids.enumerated().filter { $0.offset % 5 == 0 }.flatMap { let q = place(p.turned($0.element)); return [round(q.x), round(q.y)] } } }
+        let base = face(1) { p in
+            for (e, l) in zip(p.eyes, lids(p)) {
+                // Where the iris is when he looks straight ahead, and what a step sideways and down does to it.
+                let c = P(x: e.middle.x + e.half * 0.2, y: e.middle.y + 2), o = place(p.turned(c)), r: CGFloat = e.near ? 0.95 : 0.78
+                let x = place(p.turned(P(x: c.x + 11.5 * r, y: c.y))), y = place(p.turned(P(x: c.x, y: c.y + 11.5)))
+                eyes.append(["at": [o.x, o.y].map(round), "x": [x.x - o.x, x.y - o.y].map(round), "y": [y.x - o.x, y.y - o.y].map(round), "room": round(e.half / 11.5 / r), "open": l])
+                for q in [P(x: -1.6, y: -70), P(x: 1.4, y: -70), P(x: 1.4, y: 60), P(x: -1.6, y: 60)] {
+                    let a = place(p.turned(P(x: e.middle.x + q.x * e.half, y: e.middle.y + q.y)))
+                    patch = patch.union(CGRect(x: a.x * whole.width, y: a.y * whole.width, width: 0.1, height: 0.1))
+                }
+            }
+            p.lift = 46
+            let n = place(p.turned(P(x: 610, y: 525))); nose = [n.x, n.y].map(round)
+            p.lift = 0
+        }
+        patch = patch.integral.intersection(CGRect(origin: .zero, size: whole.size))
+        if let base { write(name, base, 0.6) }
+        if let d = face(0.45, { p in for (i, l) in lids(p).enumerated() { eyes[i]["half"] = l } })?.cropping(to: patch) { write(name + "-half", d, 0.6) }
+        if let d = face(0)?.cropping(to: patch) { write(name + "-shut", d, 0.6) }
+        lock.lock(); defer { lock.unlock() }
+        heads["\(t)-\(v)"] = ["patch": [patch.minX, patch.minY, patch.width, patch.height], "eyes": eyes, "nose": nose]
+    }
+    let facts: [String: Any] = ["turns": turns, "pitches": pitches, "size": [whole.width, whole.height], "heads": heads]
+    try? JSONSerialization.data(withJSONObject: facts, options: [.sortedKeys]).write(to: folder.appendingPathComponent("Heads.json"))
+
     var faces: [(String, Int, Pose, Item?)] = [("Portrait", 1100, Pose(), nil), ("Phone", 600, Pose(), .phone), ("Tablet", 600, Pose(), .tablet), ("Laptop", 600, Pose(), .laptop), ("Laptop-typing", 600, Pose(), .typing)]
     for (e, eyes) in [0, 0.45, 1].enumerated() {
-        for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("Face-turn\(t)-eyes\(e)", 600, Pose(turn: turn, eyes: eyes), nil)) }
         for (m, smile) in [0.5, 1].enumerated() { faces.append(("Face-smile\(m + 1)-eyes\(e)", 600, Pose(eyes: eyes, smile: smile), nil)) }
     }
     for (n, pose) in [
