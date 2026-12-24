@@ -60,7 +60,7 @@ struct PhoneView: View {
                 if s.first("on") != nil || !s.others.isEmpty {
                     Section("Locked Now") {
                         if let lock = s.first("on") { active(lock) }
-                        ForEach(s.others) { OtherLockRow(lock: $0) }
+                        ForEach(s.others) { lock in OtherLockRow(lock: lock) { model.phone(device, "other-solve", ["id": lock.id, "do": $0]) } }
                     }
                 }
                 if !s.ready {

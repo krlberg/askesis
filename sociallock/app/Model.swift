@@ -598,12 +598,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Puzzle seals: start (or resume) unlocking, or pause it. Nothing runs until asked.
-    func solve(_ vault: String, pause: Bool = false) {
-        run {
-            try await self.callStatus(pause ? "solve-pause" : "solve", ["vault": vault])
-            self.show(pause ? "Paused. It picks up where it stopped." : "Unlocking. Your Mac works on it in the background.")
-        }
+    /// Puzzle seals: "start" (or resume) unlocking, "pause", "stop" or "reset" it. Nothing runs until asked.
+    func solve(_ vault: String, _ what: String) {
+        run { try await self.callStatus("solve", ["vault": vault, "do": what]) }
     }
 
     /// Lock again with the same password (nothing changes on the site).

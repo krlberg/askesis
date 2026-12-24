@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 
-from . import clipboard, core, mac, phone, plain
+from . import clipboard, core, mac, others, phone, plain
 from .core import SocialLockError, TooEarly, Vault
 
 
@@ -92,11 +92,6 @@ def list_vault(st: State, account: str) -> Vault:
     if account == "tuta" and b is not None and b.exists and "tuta" in b.accounts:
         return b  # older setups kept Tuta in the backup vault
     return st.vault
-
-
-def start_solver(v: Vault) -> None:
-    if (v.puzzle_fraction() or 0) < 1:
-        core.start_solver(["solve", "--vault", v.name], v.solver_pid_file)
 
 
 def make_own_vault(st: State, account: str, body: dict) -> Vault:
@@ -178,7 +173,7 @@ def status(st: State) -> dict:
                                             site=s["accounts"][a]["site"] or info["site"],
                                             unlock_ts=os_["unlock_ts"], unlock_at=os_["unlock_at"],
                                             method=os_["method"], puzzle_progress=os_["puzzle_progress"],
-                                            is_open=os_["open"], solving=os_["solving"],
+                                            is_open=os_["open"], solving=os_["solving"], timer=os_["timer"],
                                             puzzle_days=os_["puzzle_days"])
         kept = plain.accounts()
         for a, info in s["accounts"].items():
@@ -293,7 +288,10 @@ def api(st: State, path: str, body: dict):
     if path == "mac-lock":
         return mac.lock(str(body.get("id")), float(body.get("seconds") or 0), body.get("until"), str(body.get("method") or "timer"), body.get("puzzle"))
     if path == "mac-solve":
-        return mac.solve(str(body.get("id")), body.get("pause") is True)
+        return mac.solve(str(body.get("id")), str(body.get("do") or "start"))
+    if path == "other-solve":  # the puzzle of a lock another tool holds; from the Mac tab, or a device's
+        others.solve(str(body.get("id")), str(body.get("do") or "start"))
+        return phone.status(str(body["device"])) if body.get("device") else mac.status()
     if path == "mac-open":
         return mac.open_due()
     device = str(body.get("device") or "iphone")
@@ -552,11 +550,8 @@ def api(st: State, path: str, body: dict):
                     done.append(x.name)
         st.opened.clear()
         return dict(status(st), archived=done)
-    if path == "solve":  # "Start Unlocking": this Mac starts (or resumes) solving the puzzle in the background
-        start_solver(v)
-        return status(st)
-    if path == "solve-pause":  # stops the solver; it saved its progress and resumes from there next time
-        core.stop_solver(v.solver_pid_file)
+    if path == "solve":  # start (or resume) solving the puzzle in the background, or pause, stop or reset it
+        v.solve(str(body.get("do") or "start"))
         return status(st)
     if path == "reseal":  # lock again with the SAME password (nothing changes on the site)
         account = core.check_name(body.get("account", ""))

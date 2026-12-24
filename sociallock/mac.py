@@ -175,10 +175,11 @@ def _since(x: dict) -> float:
 def _facts(x: dict) -> dict:
     """What the window needs to know about a lock."""
     seal, f = x.get("seal") or {}, locks_dir() / x["id"]
-    puzzle = seal.get("puzzle")
+    puzzle, progress, pid = seal.get("puzzle"), f.with_suffix(".progress"), f.with_suffix(".pid")
+    solving = bool(puzzle) and pid.exists() and core.solver_running(pid)
     return {"lock": x["id"], "since": _since(x), "until": x["until"], "method": seal.get("method", "timer"),
-            "progress": core.puzzle_progress(puzzle, f.with_suffix(".progress")) if puzzle else None,
-            "solving": core.solver_running(f.with_suffix(".pid")) if puzzle and f.with_suffix(".pid").exists() else False,
+            "progress": core.puzzle_progress(puzzle, progress) if puzzle else None,
+            "solving": solving, "timer": core.puzzle_timer(puzzle, progress, solving) if puzzle else None,
             "puzzle": max(1, round(int(puzzle["T"]) / puzzle["rate"])) if puzzle else None}
 
 
@@ -327,15 +328,16 @@ def _wait_until_over(lock_id: str) -> dict:
     return status()
 
 
-def solve(lock_id: str, pause: bool = False) -> dict:
-    """"Start Unlocking": this Mac starts (or resumes) solving the lock's puzzle in the background, or pauses it."""
+def solve(lock_id: str, do: str = "start") -> dict:
+    """"Start Unlocking": this Mac starts (or resumes) solving the lock's puzzle in the background. Or it pauses, stops
+    or resets that (see core.halt_solver)."""
     x, pid = _sealed(lock_id), locks_dir() / f"{lock_id}.pid"
     if "puzzle" not in x["seal"]:
         raise SocialLockError("This lock has no puzzle. It opens on its date.")
-    if pause:
-        core.stop_solver(pid)
-    else:
+    if do == "start":
         core.start_solver(["mac-solve", lock_id], pid)
+    else:
+        core.halt_solver(do, x["seal"]["puzzle"], pid.with_suffix(".progress"), pid)
     return status()
 
 

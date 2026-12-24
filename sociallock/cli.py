@@ -258,6 +258,12 @@ def cmd_mac_solve(v: Vault, args) -> None:
     mac.run_solver(args.account or "")
 
 
+def cmd_other_solve(v: Vault, args) -> None:
+    """Works on the puzzle of a lock another tool holds, in the background. Resumable. It opens nothing."""
+    from . import others
+    others.run_solver(args.account or "")
+
+
 def cmd_relock(v: Vault, args) -> None:
     need_vault(v)
     ts = None if args.method == "puzzle" else parse_when(args)
@@ -391,7 +397,7 @@ def main(argv=None) -> None:
         return
     cmds = {"init": cmd_init, "add": cmd_add, "paste": cmd_paste, "status": cmd_status, "open": cmd_open,
             "relock": cmd_relock, "forget-previous": cmd_forget_previous, "sync": cmd_sync,
-            "install": cmd_install, "ui": cmd_ui, "bridge": cmd_bridge, "solve": cmd_solve, "phone-solve": cmd_phone_solve, "mac-solve": cmd_mac_solve}
+            "install": cmd_install, "ui": cmd_ui, "bridge": cmd_bridge, "solve": cmd_solve, "phone-solve": cmd_phone_solve, "mac-solve": cmd_mac_solve, "other-solve": cmd_other_solve}
     if args.command not in cmds:
         sys.exit(f"Unknown command {args.command!r}. Try: social-lock help")
     if args.command in ("add", "paste") and not args.account:

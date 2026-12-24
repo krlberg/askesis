@@ -206,17 +206,23 @@ struct AccountRow: View {
         let list = model.vaultName(for: key) == "backup" ? model.backup : model.main
         let info = list.accounts[key]
         let p = list.platform(key)
-        HStack(spacing: 13) {
-            PlatformTile(platform: p, size: 27)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(p.label).font(.text(16.5)).lineLimit(1)
-                if let sub = subtitle(info) {
-                    Text(sub).font(.text(13)).foregroundStyle(Ink.soft).lineLimit(1).truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 13) {
+                PlatformTile(platform: p, size: 27)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(p.label).font(.text(16.5)).lineLimit(1)
+                    if let sub = subtitle(info) {
+                        Text(sub).font(.text(13)).foregroundStyle(Ink.soft).lineLimit(1).truncationMode(.middle)
+                    }
                 }
+                Spacer(minLength: 8)
+                RowAction(key: key)
+                RowMenu(key: key)
             }
-            Spacer(minLength: 8)
-            RowAction(key: key)
-            RowMenu(key: key)
+            if info?.state == .locked, info?.method == "puzzle", let own = info?.vault, let done = info?.puzzleProgress, done < 1 {
+                UnlockPanel(progress: done, solving: info?.solving == true, timer: info?.timer) { model.solve(own, $0) }
+                    .padding(.leading, 40)
+            }
         }
         .contextMenu { RowMenuItems(key: key) }
     }
@@ -230,7 +236,8 @@ struct AccountRow: View {
         case .check: return "Not confirmed yet"
         case .locked:
             if info?.method == "puzzle" {
-                return info?.solving == true ? "Unlocking, \(Int((info?.puzzleProgress ?? 0) * 100))% done" : "Sealed by a puzzle"
+                let done = Int((info?.puzzleProgress ?? 0) * 100)
+                return info?.solving == true ? "Unlocking, \(done)% done" : "Sealed by a puzzle" + (info?.puzzleProgress == nil ? "" : ", paused at \(done)%")
             }
             return base
         case .todo: return base
@@ -242,7 +249,6 @@ struct RowAction: View {
     @EnvironmentObject var model: AppModel
     let key: String
     var big = false
-    @State private var askUnlock = false
 
     var body: some View {
         let vname = model.vaultName(for: key)
@@ -260,16 +266,8 @@ struct RowAction: View {
                 switch state {
                 case .locked:
                     if info?.method == "puzzle", let own {
-                        if info?.solving == true {
-                            if !big { PuzzleProgress(fraction: info?.puzzleProgress ?? 0) }
-                            Button("Pause") { model.solve(own, pause: true) }
-                        } else {
-                            Button((info?.puzzleProgress ?? 0) > 0 ? "Resume Unlocking" : "Start Unlocking…") { askUnlock = true }
-                                .confirmationDialog("Start unlocking?", isPresented: $askUnlock) {
-                                    Button("Start Unlocking") { model.solve(own) }
-                                } message: {
-                                    Text("Your Mac works on it in the background for about \(Int(info?.puzzleDays ?? 0)) days of computing. Sleep doesn't count. You can pause any time.")
-                                }
+                        if info?.puzzleProgress == nil {  // once it has started, the row has a timer of its own
+                            StartUnlocking(length: (info?.puzzleDays ?? 0) * 86400) { model.solve(own, $0) }
                         }
                     } else if !big {
                         LockedUntil(date: info?.unlockDate ?? model.vault(vname).unlockDate)

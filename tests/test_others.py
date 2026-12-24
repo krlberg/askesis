@@ -1,9 +1,11 @@
-"""Tests the list of locks that other tools hold: only shown, and nothing odd in the file can break the tab.
+"""Tests the list of locks that other tools hold: shown, their puzzles worked on when asked, and nothing odd in the
+file can break the tab.
 Throwaway folders. Run: python3 tests/test_others.py"""
 import json
 import os
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -11,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TMP = Path(tempfile.mkdtemp(prefix="askesis-others-test-"))
 os.environ.update(SOCIALLOCK_STORE=str(TMP / "store"), SOCIALLOCK_COPY_DIRS=str(TMP / "docs"), PYTHONDONTWRITEBYTECODE="1")
 sys.path.insert(0, str(ROOT))
-from sociallock import others, phone  # noqa: E402
+from sociallock import core, others, phone, ui  # noqa: E402
 n = 0
 
 
@@ -21,6 +23,79 @@ def ok(cond, what):
         raise SystemExit(f"FAIL: {what}")
     n += 1
     print(f"  ok  {what}")
+
+
+def soon(what, seconds=30):
+    end = time.time() + seconds
+    while time.time() < end:
+        if what():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def refused(f, *a):
+    try:
+        f(*a)
+    except core.SocialLockError as e:
+        return str(e)
+    return ""
+
+
+def working():
+    """Starting, pausing, stopping and resetting a puzzle. Its solver is a real one, with a puzzle far too long to finish."""
+    big = {"n": str((1 << 2047) + 9), "T": 10 ** 12, "rate": 100_000, "days": 115.7, "ciphertext": "SECRET", "created": "2026-12-14T17:33:00"}
+    small = dict(big, T=300_000, days=1)
+    (TMP / "big.json").write_text(json.dumps(big))
+    (TMP / "small.json").write_text(json.dumps(small))
+    done = TMP / "big-progress.json"
+    rows = [{"tab": "iphone", "name": "Codes", "puzzle": str(TMP / "big.json"), "progress": str(done)},
+            {"tab": "ipad", "name": "Codes", "puzzle": str(TMP / "big.json"), "progress": str(done)},
+            {"tab": "mac", "name": "Small", "puzzle": str(TMP / "small.json"), "progress": str(TMP / "small-progress.json")},
+            {"tab": "mac", "name": "Shown only", "puzzle": str(TMP / "big.json")}]
+    (TMP / "store/other-locks.json").write_text(json.dumps(rows))
+    at = lambda i: others.listed(rows[i]["tab"])[0 if i < 3 else 1]  # noqa: E731
+    ok(at(0)["can_solve"] and not at(0)["solving"] and "progress" not in at(0) and not done.exists(), "nothing runs until you ask")
+    ok("can_solve" not in at(3) and "can't work" in refused(others.solve, "mac-3") and "can't work" in refused(others.solve, "mac-9"), "one without a progress file is only shown")
+    try:
+        others.solve("iphone-0")
+        ok(soon(lambda: at(0).get("timer")) and at(0)["solving"] and abs(at(0)["timer"]["from"] - time.time()) < 15, "started: the timer runs")
+        ok(at(1)["solving"], "a puzzle two devices share is worked on once, and both show it")
+        ok(soon(lambda: time.time() - at(0)["timer"]["from"] > 4), "and counts on")
+        others.solve("ipad-1", "pause")
+        t = at(0)["timer"]
+        ok(not at(0)["solving"] and t["from"] is None and t["spent"] >= 3 and json.loads(done.read_text())["done"] > 0, f"paused from the other tab: the timer stands still at {t['spent']} s")
+        ok(t["left"] > 10 ** 6, "and says how long is left")
+        kept = json.loads(done.read_text())
+        others.solve("iphone-0")
+        ok(soon(lambda: at(0)["solving"] and at(0)["timer"]["from"]) and time.time() - at(0)["timer"]["from"] >= t["spent"] - 1, "resumed: the timer goes on from there")
+        others.solve("iphone-0", "stop")
+        st = json.loads(done.read_text())
+        ok(not at(0)["solving"] and at(0)["timer"]["spent"] == 0 and st["done"] >= kept["done"] and int(st["x"]) > 2, "stopped: the timer is at zero, the work is kept")
+        ok("Unknown" in refused(others.solve, "iphone-0", "nonsense") and done.exists(), "anything else is refused")
+        others.solve("iphone-0")
+        soon(lambda: at(0)["solving"])
+        others.solve("iphone-0", "reset")
+        time.sleep(0.5)
+        ok(not at(0)["solving"] and not done.exists() and "progress" not in at(0), "reset: back to the beginning, also while it was running")
+        done.write_text(json.dumps({"n": "5", "done": 7, "x": "4"}))
+        others.solve("iphone-0", "reset")
+        ok(done.exists(), "another puzzle's progress isn't thrown away")
+        done.unlink()
+        ui.api(ui.State(core.Vault("social", TMP / "store/vaults/social"), 5), "other-solve", {"id": "mac-2", "do": "start"}) if sys.platform == "darwin" else others.solve("mac-2")
+        ok(soon(lambda: at(2).get("progress") == 1.0 and not at(2)["solving"]), "a short one gets solved")
+        st, x = json.loads((TMP / "small-progress.json").read_text()), 2
+        for _ in range(small["T"]):
+            x = x * x % int(small["n"])
+        ok(int(st["x"]) == x and st["done"] == small["T"], "with the right answer, saved for the tool that made it")
+        ok("already solved" in refused(others.solve, "mac-2", "reset") and (TMP / "small-progress.json").exists(), "a solved one can't be reset by accident")
+        for odd in ({"done": 5}, {"n": big["n"], "done": 1e400}, {"n": big["n"], "done": 5, "spent": "x", "saved": None, "rate": 0}, []):
+            done.write_text(json.dumps(odd))
+            json.dumps(others.listed("iphone"), allow_nan=False)
+        ok(True, "odd progress files don't break the list")
+    finally:
+        for k in ("iphone-0", "mac-2"):
+            others.solve(k, "pause")
 
 
 def main():
@@ -55,6 +130,7 @@ def main():
     for odd in ("{}", "[", "5", '"x"'):
         (TMP / "store/other-locks.json").write_text(odd)
         ok(others.listed("mac") == [], f"a damaged list is an empty one: {odd}")
+    working()
     print(f"\nALL {n} OTHER-LOCK CHECKS PASSED")
 
 

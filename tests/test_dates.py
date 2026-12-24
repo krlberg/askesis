@@ -111,6 +111,13 @@ def main():
         ok(not s["accounts"]["linkedin"]["solving"] and s["accounts"]["linkedin"]["puzzle_progress"] is None,
            "puzzle only: nothing runs until you press Start Unlocking")
         post("solve", {"vault": "own-linkedin"})
+        s = post("solve", {"vault": "own-linkedin", "do": "pause"})[1]
+        t = s["accounts"]["linkedin"]["timer"]
+        ok(not s["accounts"]["linkedin"]["solving"] and t["from"] is None and t["spent"] >= 0 and t["left"] is not None, "paused, with a timer")
+        s = post("solve", {"vault": "own-linkedin", "do": "reset"})[1]
+        ok(s["accounts"]["linkedin"]["puzzle_progress"] is None and s["accounts"]["linkedin"]["timer"] is None, "reset: not started any more")
+        ok(post("open", {"vault": "own-linkedin"})[0] == 400, "and still sealed")
+        post("solve", {"vault": "own-linkedin"})
         for _ in range(100):  # the test puzzle is tiny, so the background solver finishes in moments
             s = post("status")[1]
             if s["accounts"]["linkedin"].get("is_open"):

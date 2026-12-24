@@ -8,6 +8,8 @@
 | **Puzzle** | An RSW time-lock puzzle: a long chain of squarings that can't be split between computers. It counts days of computing, not days on the calendar. |
 | **Both** (default) | The date, with the puzzle as a way in if drand ever disappears. The puzzle takes as long as the lock, or longer if you choose. |
 
+A puzzle starts only when you ask, and the Mac works on it in the background. Next to it is a timer: **Pause** keeps everything, **Stop** sets the timer back to zero but keeps the work, and **Reset** throws the work away.
+
 You can also keep a password unsealed: encrypted, copied when you need it, never shown.
 
 ## Encryption
@@ -57,7 +59,7 @@ Experimental, and **not yet tested on a real supervised iPhone or iPad**. Each m
 
 ## Locked Now
 
-Each of these tabs lists what's locked, until when, and whether a date or a puzzle seals it. To see locks that other tools hold there too, describe them in `other-locks.json`, next to the app's data. The format is at the top of `sociallock/others.py`. Askesis only shows those; it can't change or open them.
+Each of these tabs lists what's locked, until when, and whether a date or a puzzle seals it. To see locks that other tools hold there too, describe them in `other-locks.json`, next to the app's data. The format is at the top of `sociallock/others.py`. Askesis can't change or open those. If you tell it where a puzzle's progress is kept, it can work on the puzzle, and the tool that made the lock opens it afterwards.
 
 ## Build it yourself
 
@@ -90,7 +92,7 @@ for t in protect offloaded safety dates ui e2e phone others mac mac_seals; do py
 | `sociallock/plain.py` | Encrypted saved passwords, recovery key |
 | `sociallock/ui.py` | The private pipe between the app and the engine (no network port) |
 | `sociallock/phone.py` | iPhone and iPad locks |
-| `sociallock/others.py` | Shows locks that other tools hold |
+| `sociallock/others.py` | Shows locks that other tools hold, and works on their puzzles |
 | `sociallock/mac.py` | Mac profiles and locks |
 | `sociallock/macguard.py` | The background service that does the blocking |
 | `sociallock/tube/` | The YouTube filter (Go, standard library only) |

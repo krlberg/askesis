@@ -2,7 +2,7 @@
 
 import SwiftUI
 
-/// A lock another tool holds (see others.py). Askesis only shows it.
+/// A lock another tool holds (see others.py). Askesis shows it, and can work on its puzzle.
 struct OtherLock: Decodable, Identifiable {
     var id: String
     var name: String
@@ -11,6 +11,9 @@ struct OtherLock: Decodable, Identifiable {
     var since: Double?
     var puzzle: Double?  // seconds of computing
     var progress: Double?
+    var can_solve: Bool?
+    var solving: Bool?
+    var timer: PuzzleTimer?
 }
 
 enum SealWords {
@@ -23,7 +26,8 @@ enum SealWords {
         case "both": return "Sealed until \(end)." + (work.map { " Backup puzzle: \($0)." } ?? "")
         case "puzzle":
             let done = Int((progress ?? 0) * 100)
-            return "Sealed by a puzzle" + (work.map { ": \($0) of computing" } ?? "") + (solving ? ", \(done)% done." : (progress ?? 0) > 0 ? ", paused at \(done)%." : ", not started.")
+            if (progress ?? 0) >= 1 { return "Its puzzle is solved." }
+            return "Sealed by a puzzle" + (work.map { ": \($0) of computing" } ?? "") + (solving ? ", \(done)% done." : progress != nil ? ", paused at \(done)%." : ", not started.")
         default: return "Until \(end). A timer, no puzzle."
         }
     }
@@ -31,15 +35,28 @@ enum SealWords {
 
 struct OtherLockRow: View {
     let lock: OtherLock
+    let act: (String) -> Void
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            row
+            if lock.can_solve == true, let done = lock.progress, done < 1 {
+                UnlockPanel(progress: done, solving: lock.solving == true, timer: lock.timer, act: act)
+            }
+        }
+    }
+
+    private var solved: Bool { (lock.progress ?? 0) >= 1 }
+
+    private var row: some View {
         LabeledContent {
             HStack(spacing: 7) {
-                if lock.on == false {
-                    Text("Not running").foregroundStyle(Ink.red)
-                } else {
+                if lock.on == false { Text("Not running").foregroundStyle(Ink.red) }
+                if lock.can_solve == true, lock.progress == nil {
+                    StartUnlocking(length: lock.puzzle ?? 0, act: act)
+                } else if lock.on != false {
                     MarkView(mark: .lock, size: 15)
-                    Text(lock.puzzle == nil ? "Locked" : "Until solved").foregroundStyle(Ink.soft).highlighted(seed: 31)
+                    Text(solved ? "Solved" : lock.puzzle == nil ? "Locked" : "Until solved").foregroundStyle(Ink.soft).highlighted(seed: 31)
                 }
             }
         } label: {
@@ -47,11 +64,11 @@ struct OtherLockRow: View {
             if !lock.text.isEmpty { Text(lock.text) }
             if let line { Text(line) }
         }
-        .help("Askesis shows this lock, but can't change it.")
+        .help(solved ? "Open it with the tool that made it. That's quick now." : "Another tool holds this lock. Askesis can't change it.")
     }
 
     private var line: String? {
-        let seal = lock.puzzle.map { SealWords.line(method: "puzzle", until: nil, puzzle: $0, progress: lock.progress) }
+        let seal = lock.puzzle.map { SealWords.line(method: "puzzle", until: nil, puzzle: $0, progress: lock.progress, solving: lock.solving == true) + (solved ? " Open it with the tool that made it." : "") }
         let since = lock.since.map { "Since \(Words.shortDate(Date(timeIntervalSince1970: $0)))." }
         let all = [seal, since].compactMap { $0 }
         return all.isEmpty ? nil : all.joined(separator: " ")

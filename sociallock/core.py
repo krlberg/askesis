@@ -466,46 +466,81 @@ def make_puzzle(private_pem: bytes, days: float) -> dict:
 
 
 def solve_puzzle(puzzle: dict, progress_file: Path, report: Callable[[float, float, float], None]) -> bytes:
-    """Resumable. report(fraction_done, rate, seconds_left). Raises KeyboardInterrupt after saving."""
+    """Does the work, then opens what the puzzle holds. Resumable, see work_on_puzzle."""
+    x = work_on_puzzle(puzzle, progress_file, report)
+    return aes_decrypt(puzzle["ciphertext"], _puzzle_password(x, int(puzzle["n"])))
+
+
+def work_on_puzzle(puzzle: dict, progress_file: Path, report: Callable[[float, float, float], None]) -> int:
+    """Only the computing. Resumable. report(fraction_done, rate, seconds_left). Raises KeyboardInterrupt after saving.
+    Along with the progress it keeps how long it has worked ("spent", in seconds) and how fast ("rate")."""
     n, T = int(puzzle["n"]), int(puzzle["T"])
     mpz, sq, _ = _squarer(n)
-    done, x = 0, 2
+    done, x, spent, speed = 0, 2, 0.0, None
     if progress_file.exists():
         st = json.loads(progress_file.read_text())
         if st.get("n") == puzzle["n"]:
-            done, x = st["done"], int(st["x"])
+            done, x, spent, speed = st["done"], int(st["x"]), _number(st.get("spent")) or 0.0, _number(st.get("rate"))
     x = mpz(x)
-    t0, d0, last = time.time(), done, time.time()
+    t0, d0 = time.monotonic(), done  # this clock stands still while the Mac sleeps, and so does the work
+    last = t0
     safe = (done, x)
 
     def save(d, v):
-        write_atomic(progress_file, json.dumps({"n": puzzle["n"], "done": d, "x": str(int(v))}).encode())
+        ran = time.monotonic() - t0
+        st = {"n": puzzle["n"], "done": d, "x": str(int(v)), "spent": round(spent + ran, 1), "saved": time.time()}
+        rate = (d - d0) / ran if ran >= 5 else speed  # a few seconds say little about the speed
+        write_atomic(progress_file, json.dumps(dict(st, rate=round(rate)) if rate else st).encode())
 
+    if done < T:
+        save(done, x)  # so the timer runs from the first second
     try:
         while done < T:
-            step = min(200_000, T - done)
+            step = min(20_000, T - done)  # pausing loses one step at most
             for _ in range(step):
                 x = sq(x)
             done += step
             safe = (done, x)
-            if time.time() - last > 30 or done == T:
+            if time.monotonic() - last > 30 or done == T:
                 save(done, x)
-                last = time.time()
-            rate = (done - d0) / max(time.time() - t0, 1e-9)
+                last = time.monotonic()
+            rate = (done - d0) / max(time.monotonic() - t0, 1e-9)
             report(done / T, rate, (T - done) / max(rate, 1))
     except KeyboardInterrupt:
         save(*safe)
         raise
-    return aes_decrypt(puzzle["ciphertext"], _puzzle_password(int(x), n))
+    return int(x)
+
+
+def _number(v: object) -> Optional[float]:
+    """A number above zero from a file, or None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e15 else None
+
+
+def _saved_work(puzzle: dict, progress_file: Path) -> Optional[dict]:
+    """What the solver saved last for this puzzle, if anything."""
+    try:
+        st = json.loads(progress_file.read_text())
+        return st if st["n"] == puzzle["n"] and isinstance(st["done"], int) and st["done"] / int(puzzle["T"]) >= 0 else None
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
+        return None  # unreadable: treated as not started (the solver resumes from its own last save)
 
 
 def puzzle_progress(puzzle: dict, progress_file: Path) -> Optional[float]:
     """How much of a puzzle this Mac has solved (None if it hasn't started)."""
-    try:
-        st = json.loads(progress_file.read_text())
-        return st["done"] / int(puzzle["T"]) if st.get("n") == puzzle["n"] else None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None  # unreadable: treated as not started (the solver resumes from its own last save)
+    st = _saved_work(puzzle, progress_file)
+    return st["done"] / int(puzzle["T"]) if st else None
+
+
+def puzzle_timer(puzzle: dict, progress_file: Path, running: bool) -> Optional[dict]:
+    """How long this Mac has worked on a puzzle ("spent") and about how long is left, in seconds. While it's running,
+    "from" is the moment to count from. None if it hasn't started."""
+    st = _saved_work(puzzle, progress_file)
+    if not st:
+        return None
+    spent, saved, rate = _number(st.get("spent")) or 0.0, _number(st.get("saved")), _number(st.get("rate")) or _number(puzzle.get("rate"))
+    return {"spent": spent, "from": round(saved - spent) if running and saved else None,
+            "left": max(0, round((int(puzzle["T"]) - st["done"]) / rate)) if rate else None}
 
 
 def solver_running(pid_file: Path) -> bool:
@@ -537,16 +572,36 @@ def start_solver(command: List[str], pid_file: Path) -> None:
 
 
 def stop_solver(pid_file: Path) -> None:
-    try:
-        pid = int(pid_file.read_text().strip())
-        if solver_running(pid_file):
-            os.kill(pid, signal.SIGINT)  # the solver saves its progress on Ctrl-C
-    except (OSError, ValueError):
-        pass
+    told = False
     for _ in range(40):
         if not solver_running(pid_file):
             break
+        if not told:
+            try:
+                os.kill(int(pid_file.read_text().strip()), signal.SIGINT)  # the solver saves its progress on Ctrl-C
+                told = True
+            except (OSError, ValueError):
+                pass  # it has only just started: its number isn't in the file yet
         time.sleep(0.05)
+
+
+def halt_solver(do: str, puzzle: dict, progress_file: Path, pid_file: Path) -> None:
+    """"pause" stops the work and keeps everything. "stop" also sets the timer back to zero. "reset" throws the work
+    away, so the puzzle starts from the beginning."""
+    if do not in ("pause", "stop", "reset"):
+        raise SocialLockError("Unknown action.")
+    stop_solver(pid_file)
+    if solver_running(pid_file):  # it would save over what's changed here
+        raise SocialLockError("It's still stopping. Try again in a moment.")
+    st = _saved_work(puzzle, progress_file)
+    if not st or do == "pause":
+        return
+    if st["done"] >= int(puzzle["T"]):
+        raise SocialLockError("This puzzle is already solved.")
+    if do == "reset":
+        progress_file.unlink(missing_ok=True)
+    else:
+        write_atomic(progress_file, json.dumps(dict(st, spent=0)).encode())
 
 
 def as_solver(pid_file: Path, work: Callable[[], None]) -> None:
@@ -555,6 +610,7 @@ def as_solver(pid_file: Path, work: Callable[[], None]) -> None:
         os.nice(10)  # other apps come first
     except OSError:
         pass
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # it can be off, depending on what started the app
     with open(pid_file, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -825,12 +881,25 @@ class Vault:
         except (OSError, ValueError):
             return None
 
+    def puzzle_timer(self) -> Optional[dict]:
+        try:
+            return puzzle_timer(json.loads((self.path / "puzzle.json").read_text()), self.progress_file, self.solving())
+        except (OSError, ValueError):
+            return None
+
     @property
     def solver_pid_file(self) -> Path:
         return self.path.with_name(self.path.name + "-solver.pid")
 
     def solving(self) -> bool:
         return solver_running(self.solver_pid_file)
+
+    def solve(self, do: str = "start") -> None:
+        """Starts (or resumes) the puzzle in the background, or pauses, stops or resets it (see halt_solver)."""
+        if do != "start":
+            halt_solver(do, json.loads((self.path / "puzzle.json").read_text()), self.progress_file, self.solver_pid_file)
+        elif (self.puzzle_fraction() or 0) < 1:
+            start_solver(["solve", "--vault", self.name], self.solver_pid_file)
 
     def siblings(self) -> List["Vault"]:
         """The other vaults next to this one (not the ones being replaced or made)."""
@@ -1218,7 +1287,7 @@ class Vault:
                 "left": max(0.0, ts - time.time()), "open": is_open, "accounts": accs,
                 "copies": self.copies_state(), "previous": self.previous.path.exists(),
                 "pending_relock": self.pending_relock(), "puzzle_progress": prog,
-                "puzzle_days": self.puzzle_days, "method": method, "solving": self.solving()}
+                "puzzle_days": self.puzzle_days, "method": method, "solving": self.solving(), "timer": self.puzzle_timer()}
 
 
 def icloud_uploaded(paths: List[Path]) -> int:

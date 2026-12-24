@@ -22,6 +22,7 @@ struct MacProfile: Codable, Identifiable, Hashable {
     var progress: Double?   // of the puzzle
     var solving: Bool?
     var puzzle: Double?     // its length in seconds
+    var timer: PuzzleTimer?
 
     var usesDate: Bool { method == "drand" || method == "both" }
     var end: Date? { until.map { Date(timeIntervalSince1970: $0) } }
@@ -35,7 +36,7 @@ struct MacProfile: Codable, Identifiable, Hashable {
 
 struct MacStatus: Decodable {
     struct Item: Decodable, Identifiable { var key: String; var label: String; var id: String { key } }
-    struct Other: Decodable, Identifiable { var id: String; var name: String; var until: Double; var method: String?; var puzzle: Double?; var progress: Double?; var solving: Bool? }  // locks whose profile is gone
+    struct Other: Decodable, Identifiable { var id: String; var name: String; var until: Double; var method: String?; var puzzle: Double?; var progress: Double?; var solving: Bool?; var timer: PuzzleTimer? }  // locks whose profile is gone
     var service: Bool
     var outdated: Bool
     var profiles: [MacProfile]
@@ -62,6 +63,9 @@ extension AppModel {
             then()
         }
     }
+
+    /// A sealed lock's puzzle: "start" (or resume), "pause", "stop" or "reset".
+    func solveMac(_ lock: String, _ what: String) { mac("mac-solve", ["id": lock, "do": what]) }
 
     private func show(mac s: MacStatus) {
         mac = s
@@ -192,14 +196,23 @@ struct MacView: View {
                         ForEach(s.profiles.filter { $0.until != nil }) { row($0, s) }
                         ForEach(s.others) { o in
                             let end = Date(timeIntervalSince1970: o.until)
-                            LabeledContent {
-                                MacCountdown(end: end, sealed: (o.method ?? "timer") != "timer")
-                            } label: {
-                                Text(o.name)
-                                Text(SealWords.line(method: o.method, until: end, puzzle: o.puzzle, progress: o.progress, solving: o.solving == true))
+                            VStack(alignment: .leading, spacing: 7) {
+                                LabeledContent {
+                                    if o.method != "puzzle" {
+                                        MacCountdown(end: end, sealed: (o.method ?? "timer") != "timer")
+                                    } else if o.progress == nil {
+                                        StartUnlocking(length: o.puzzle ?? 0) { model.solveMac(o.id, $0) }
+                                    }
+                                } label: {
+                                    Text(o.name)
+                                    Text(SealWords.line(method: o.method, until: end, puzzle: o.puzzle, progress: o.progress, solving: o.solving == true))
+                                }
+                                if o.method == "puzzle", let done = o.progress, done < 1 {
+                                    UnlockPanel(progress: done, solving: o.solving == true, timer: o.timer) { model.solveMac(o.id, $0) }
+                                }
                             }
                         }
-                        ForEach(s.guards) { OtherLockRow(lock: $0) }
+                        ForEach(s.guards) { lock in OtherLockRow(lock: lock) { model.mac("other-solve", ["id": lock.id, "do": $0]) } }
                     }
                 }
                 Section("Profiles") {
@@ -229,9 +242,9 @@ struct MacView: View {
             Button("Delete", role: .destructive) { if let d = deleting { model.mac("mac-delete", ["id": d.id]) } }
         }
         .confirmationDialog("Start unlocking?", isPresented: Binding(get: { solving != nil }, set: { if !$0 { solving = nil } })) {
-            Button("Start Unlocking") { if let s = solving { model.mac("mac-solve", ["id": s.lock ?? ""]) } }
+            Button("Start Unlocking") { if let s = solving { model.solveMac(s.lock ?? "", "start") } }
         } message: {
-            Text("Your Mac works on it in the background for about \(Words.length(solving?.puzzle ?? 0)) of computing. Sleep doesn't count. You can pause any time.")
+            Text(StartUnlocking.message(solving?.puzzle ?? 0))
         }
         .confirmationDialog("Remove Mac blocking?", isPresented: $removing) {
             Button("Remove") { model.removeMac() }
@@ -265,14 +278,22 @@ struct MacView: View {
     }
 
     private func row(_ p: MacProfile, _ s: MacStatus) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            line(p, s)
+            // Its puzzle, once started. (Of a date with a backup puzzle too, if you asked for that.)
+            if p.until != nil, p.solving == true || p.method == "puzzle" || (p.end ?? .distantFuture) < model.now, let done = p.progress, done < 1 {
+                UnlockPanel(progress: done, solving: p.solving == true, timer: p.timer) { model.solveMac(p.lock ?? "", $0) }
+            }
+        }
+        .contextMenu { items(p) }
+    }
+
+    private func line(_ p: MacProfile, _ s: MacStatus) -> some View {
         LabeledContent {
             HStack(spacing: 10) {
                 if let end = p.end {
-                    if p.solving == true {
-                        PuzzleProgress(fraction: p.progress ?? 0)
-                        Button("Pause") { model.mac("mac-solve", ["id": p.lock ?? "", "pause": true]) }
-                    } else if p.method == "puzzle" {
-                        Button((p.progress ?? 0) > 0 ? "Resume Unlocking…" : "Start Unlocking…") { solving = p }
+                    if p.method == "puzzle" {
+                        if p.progress == nil { StartUnlocking(length: p.puzzle ?? 0) { model.solveMac(p.lock ?? "", $0) } }
                     } else {
                         MacCountdown(end: end, sealed: p.usesDate)
                     }
@@ -288,13 +309,12 @@ struct MacView: View {
             Text(p.summary ?? "")
             if p.until != nil { Text(SealWords.line(method: p.method, until: p.end, puzzle: p.puzzle, progress: p.progress, solving: p.solving == true)) }
         }
-        .contextMenu { items(p) }
     }
 
     @ViewBuilder private func items(_ p: MacProfile) -> some View {
         if p.until != nil {
             Button("Make It Longer…") { model.macLocking = p }
-            if p.method == "both", p.solving != true, (p.end ?? .distantFuture) < model.now {  // drand didn't open it
+            if p.method == "both", p.progress == nil, (p.end ?? .distantFuture) < model.now {  // drand didn't open it
                 Button("Unlock with the Puzzle…") { solving = p }
             }
         } else {
