@@ -616,6 +616,7 @@ struct SheetForm<Content: View>: View {
     @EnvironmentObject var model: AppModel
     let title: String
     var platform: Platform? = nil
+    var iconPicker: Binding<String>? = nil
     let primary: String
     var primaryDisabled = false
     let action: () -> Void
@@ -624,7 +625,7 @@ struct SheetForm<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: title, platform: platform)
+            SheetHeader(title: title, platform: platform, iconPicker: iconPicker)
             Form { content }
             HStack(spacing: 12) {
                 Spacer()
@@ -643,9 +644,14 @@ struct SheetForm<Content: View>: View {
 struct SheetHeader: View {
     let title: String
     var platform: Platform? = nil
+    var iconPicker: Binding<String>? = nil
     var body: some View {
         VStack(spacing: 13) {
-            if let platform { PlatformTile(platform: platform, size: 46) }
+            if let platform, let iconPicker {
+                IconPickerButton(platform: platform, icon: iconPicker)
+            } else if let platform {
+                PlatformTile(platform: platform, size: 46)
+            }
             Text(title).font(.hand(25)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         }
@@ -754,31 +760,41 @@ struct WebsiteSheet: View {
     @State private var site = ""
     @State private var name = ""
     @State private var login = ""
+    @State private var icon = ""
     @State private var guessed = ""  // the name that came from the address; yours is never replaced
 
     private var ready: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty && (site.trimmingCharacters(in: .whitespaces).isEmpty || !Platform.host(site).isEmpty)
     }
 
+    private var previewPlatform: Platform {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let host = Platform.host(site)
+        let custom = icon.isEmpty ? nil : icon
+        if let editing {
+            let base = model.main.platform(editing)
+            return base.named(trimmed.isEmpty ? base.label : trimmed, site: host, icon: custom)
+        }
+        let key = Platform.keyFor(trimmed) ?? Platform.keyFor(host) ?? "website"
+        var p = Platform.of(key).named(trimmed, site: host, icon: custom)
+        p.look = Platform.all.values.first { !$0.site.isEmpty && $0.site == host }?.key
+        p.icon = custom
+        return p
+    }
+
     var body: some View {
         SheetForm(title: editing == nil ? "Add a Website" : "Edit \(model.main.platform(editing!).label)",
-                  platform: editing.map { model.main.platform($0) }, primary: editing == nil ? "Add" : "Save",
+                  platform: previewPlatform, iconPicker: $icon, primary: editing == nil ? "Add" : "Save",
                   primaryDisabled: model.busy || !ready, action: {
                       let n = String(name.trimmingCharacters(in: .whitespaces).prefix(60)), l = login.trimmingCharacters(in: .whitespaces)
-                      if let editing { model.editAccount(editing, name: n, site: site, login: l) } else { model.addAccount(name: n, site: site, login: l) }
+                      if let editing {
+                          model.editAccount(editing, name: n, site: site, login: l, icon: icon)
+                      } else {
+                          model.addAccount(name: n, site: site, login: l, icon: icon)
+                      }
                   }) {
             Section {
-                HStack {
-                    PencilField(title: "Website", text: $site, prompt: "forum.example.com")
-                    if editing == nil {
-                        Menu("Suggestions") {
-                            ForEach(Platform.suggestions.filter { s in !model.main.socialKeys.contains { model.main.platform($0).label == s.0 } }, id: \.0) { s in
-                                Button(s.0) { name = s.0; guessed = s.0; site = s.1 }
-                            }
-                        }
-                        .menuStyle(.button).menuIndicator(.hidden).controlSize(.small).fixedSize()
-                    }
-                }
+                PencilField(title: "Website", text: $site, prompt: "forum.example.com")
                 PencilField(title: "Name", text: $name, prompt: "What you call it")
                 PencilField(title: "Username or Email", text: $login, prompt: "Optional")
             } footer: {
@@ -795,7 +811,185 @@ struct WebsiteSheet: View {
             guard let editing else { return }
             let p = model.main.platform(editing)
             name = p.label; site = p.site; login = model.main.accounts[editing]?.login ?? ""
+            icon = model.main.accounts[editing]?.icon ?? ""
         }
+    }
+}
+
+/// Clickable icon above the Website sheet title, opening a Notion-style icon picker popover.
+struct IconPickerButton: View {
+    let platform: Platform
+    @Binding var icon: String
+    @State private var open = false
+    @State private var over = false
+
+    private var hasVisual: Bool { !icon.isEmpty || platform.mark != nil || !platform.label.isEmpty }
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    if hasVisual {
+                        PlatformTile(platform: platform, size: 46)
+                    } else {
+                        MarkView(mark: .plus, size: 22)
+                            .frame(width: 46, height: 46)
+                            .background {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(Ink.faint, style: StrokeStyle(lineWidth: 1.4, dash: [4, 3]))
+                            }
+                    }
+                }
+                .padding(6)
+                .background {
+                    if over || open {
+                        RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.05))
+                    }
+                }
+                Text(hasVisual ? (over || open ? "Change icon" : "Icon") : "Add icon")
+                    .font(.text(11.5))
+                    .foregroundStyle(over || open ? Ink.dark : Ink.hint)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over = $0 }
+        .help("Pick an icon")
+        .accessibilityLabel(icon.isEmpty ? "Pick an icon" : "Change icon")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            IconPickerPopover(icon: $icon, pencil: platform.pencil) { open = false }
+        }
+    }
+}
+
+/// Popover for choosing an emoji or hand-drawn pencil mark as a website's icon.
+private struct IconPickerPopover: View {
+    @Binding var icon: String
+    let pencil: UInt32
+    let dismiss: () -> Void
+    @State private var tab = "emoji"
+    @State private var search = ""
+
+    private static let emojiList: [(String, String)] = [
+        ("🌐", "web website internet globe"), ("💬", "chat message forum discord"), ("📱", "phone app mobile social"),
+        ("📺", "tv video stream youtube"), ("🎬", "movie film cinema netflix"), ("🎮", "game gaming twitch"),
+        ("🎧", "music audio podcast spotify"), ("🎵", "music song note tiktok"), ("📷", "camera photo instagram"),
+        ("🎥", "video camera vlog record"), ("📰", "news article blog paper"), ("📚", "books read study library"),
+        ("📝", "note write blog notion"), ("🧠", "mind learn think study"), ("💡", "idea light tip"),
+        ("🎓", "school university course"), ("💼", "work job linkedin career"), ("💻", "code laptop dev tech"),
+        ("🛠️", "tools build dev settings"), ("🤖", "ai bot tech"), ("✉️", "mail email inbox"),
+        ("📧", "email message mail"), ("🔔", "alerts notifications"), ("🗓️", "calendar date schedule"),
+        ("⏰", "clock timer alarm"), ("🛒", "shop store amazon buy"), ("🛍️", "shopping bags retail"),
+        ("💳", "card bank pay finance"), ("💰", "money finance crypto"), ("🏦", "bank money finance"),
+        ("📈", "stocks invest chart"), ("✈️", "travel flight trip"), ("🏠", "home house rent"),
+        ("🚗", "car drive auto"), ("🍔", "food eat restaurant"), ("☕", "coffee cafe tea"),
+        ("🏋️", "gym fitness workout"), ("🧘", "calm focus meditate"), ("🌿", "nature calm green"),
+        ("🔥", "hot trend fire"), ("⭐", "star favorite"), ("❤️", "heart love dating"),
+        ("🎯", "focus goal target"), ("🎨", "art design draw"), ("🧩", "puzzle game"),
+        ("🔒", "lock private secret"), ("🔑", "key password login"), ("🛡️", "shield security protect"),
+        ("📌", "pin bookmark save"), ("🏷️", "tag label price"), ("📦", "box package delivery"),
+        ("🚀", "rocket launch startup"), ("⚡", "fast energy"), ("🌙", "night dark sleep"),
+        ("☀️", "sun day morning"), ("☁️", "cloud storage backup"), ("📁", "folder files"),
+        ("🗂️", "archive files organize"), ("🔍", "search find"), ("🧭", "compass explore maps"),
+        ("🗺️", "map travel places"), ("📣", "megaphone social post"), ("👥", "group community forum"),
+        ("🗣️", "speak voice podcast"), ("🧵", "threads text social"), ("🐦", "bird twitter x social"),
+        ("👻", "ghost snapchat social"), ("🦋", "butterfly bluesky social"), ("🎲", "dice game chance"),
+        ("🏆", "trophy award sport"), ("⚽", "sport soccer football"), ("🏀", "sport basketball"),
+        ("🎸", "guitar music band"), ("📸", "photo camera pics"), ("🧾", "receipt bill tax"),
+    ]
+
+    private static let drawnMarks: [Mark] = [
+        .chat, .camera, .briefcase, .note, .arrowUp, .cross, .envelope, .cloud, .at,
+        .person, .lock, .key, .clock, .calendar, .paper, .drive, .clipboard, .ok, .circle,
+    ]
+
+    private var filteredEmojis: [String] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return Self.emojiList.map(\.0) }
+        return Self.emojiList.filter { $0.1.contains(q) || $0.0.contains(q) }.map(\.0)
+    }
+
+    private var customCandidate: String? {
+        let s = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.count <= 2, s.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value > 0x2000 }) else { return nil }
+        return s
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                tabButton("Emoji", "emoji")
+                tabButton("Drawn", "drawn")
+                Spacer()
+                if !icon.isEmpty {
+                    Button("Default") { icon = ""; dismiss() }
+                        .buttonStyle(.plain)
+                        .font(.text(12.5))
+                        .foregroundStyle(Ink.soft)
+                }
+            }
+
+            if tab == "emoji" {
+                HStack(spacing: 6) {
+                    TextField("Search or paste emoji…", text: $search)
+                        .textFieldStyle(.plain)
+                        .font(.text(13.5))
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.05)))
+                    if let custom = customCandidate {
+                        Button("Use \(custom)") { icon = custom; dismiss() }
+                            .controlSize(.small)
+                    }
+                }
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(32), spacing: 4), count: 7), spacing: 4) {
+                        ForEach(filteredEmojis, id: \.self) { emoji in
+                            Button { icon = emoji; dismiss() } label: {
+                                Text(emoji)
+                                    .font(.system(size: 20))
+                                    .frame(width: 32, height: 32)
+                                    .background(RoundedRectangle(cornerRadius: 6).fill(icon == emoji ? Color.black.opacity(0.1) : Color.clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(height: 190)
+                Text("Tip: press Control+Command+Space for any emoji.")
+                    .font(.text(11))
+                    .foregroundStyle(Ink.hint)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(38), spacing: 6), count: 6), spacing: 8) {
+                    ForEach(Self.drawnMarks, id: \.self) { mark in
+                        let value = "mark:\(mark.rawValue)"
+                        Button { icon = value; dismiss() } label: {
+                            MarkView(mark: mark, size: 22, colour: pencil)
+                                .frame(width: 36, height: 36)
+                                .background(RoundedRectangle(cornerRadius: 7).fill(icon == value ? Color.black.opacity(0.1) : Color.clear))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(mark.rawValue)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+        .background(Ink.paper)
+    }
+
+    private func tabButton(_ title: String, _ key: String) -> some View {
+        let on = tab == key
+        return Button { tab = key } label: {
+            Text(title)
+                .font(.hand(15.5))
+                .foregroundStyle(on ? Ink.dark : Ink.soft)
+                .highlighted(on, seed: key.seed)
+                .padding(.vertical, 2)
+        }
+        .buttonStyle(.plain)
     }
 }
 

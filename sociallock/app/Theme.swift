@@ -15,7 +15,16 @@ struct PlatformTile: View {
     var size: CGFloat = 24
     var seed: UInt64 = 1
     var body: some View {
-        if let mark = platform.mark {
+        if let icon = platform.icon, !icon.isEmpty {
+            if icon.hasPrefix("mark:"), let mark = Mark(rawValue: String(icon.dropFirst(5))) {
+                MarkView(mark: mark, size: size, colour: platform.pencil, seed: seed)
+            } else {
+                Text(icon)
+                    .font(.system(size: size * 0.82))
+                    .frame(width: size, height: size)
+                    .accessibilityHidden(true)
+            }
+        } else if let mark = platform.mark {
             MarkView(mark: mark, size: size, colour: platform.pencil, seed: seed)
         } else {
             Text(platform.letter).font(.hand(size * 0.85)).frame(width: size, height: size)

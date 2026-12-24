@@ -41,7 +41,19 @@ final class AppModel: ObservableObject {
     @Published var resealing: String?
     @Published var showingCopies = false
     @Published var sealingSaved: String?
+    static let tabs = ["passwords", "mac", "iphone", "ipad"]
     @Published var tab = "passwords"
+
+    func selectTab(_ key: String) {
+        guard unlocked, main.exists, Self.tabs.contains(key) else { return }
+        tab = key
+    }
+
+    func stepTab(_ delta: Int) {
+        guard unlocked, main.exists else { return }
+        let i = Self.tabs.firstIndex(of: tab) ?? 0
+        tab = Self.tabs[(i + delta + Self.tabs.count) % Self.tabs.count]
+    }
     @Published var savingNote: String?
     @Published var passwordPlaces: [PasswordPlace] = []
     @Published var phones: [Handheld: PhoneStatus] = [:]
@@ -534,7 +546,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Adds a website under the name you gave it. Two accounts on one site are fine, as long as their names differ.
-    func addAccount(name: String, site: String, login: String) {
+    func addAccount(name: String, site: String, login: String, icon: String = "") {
         guard !nameTaken(name) else { show("\(name) is already on the list. Give this one another name.", bad: true); return }
         let host = Platform.host(site)
         let base = Platform.keyFor(name) ?? Platform.keyFor(host) ?? "website"
@@ -542,6 +554,7 @@ final class AppModel: ObservableObject {
         while main.accounts[key] != nil || backup.accounts[key] != nil || Platform.all[key] != nil { key = "\(base)\(n)"; n += 1 }
         run {
             var body: [String: Any] = ["vault": "social", "account": key, "role": "social", "label": name, "site": host, "login": login]
+            if !icon.isEmpty { body["icon"] = icon }
             if let m = self.main.mailboxKeys.first { body["mailbox"] = m }
             try await self.callStatus("account", body)
             self.addingAccount = false
@@ -549,10 +562,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func editAccount(_ key: String, name: String, site: String, login: String) {
+    func editAccount(_ key: String, name: String, site: String, login: String, icon: String = "") {
         guard !nameTaken(name, except: key) else { show("\(name) is already on the list. Give this one another name.", bad: true); return }
         run {
-            var body: [String: Any] = ["vault": "social", "account": key, "label": name == Platform.all[key]?.label ? "" : name, "login": login]
+            var body: [String: Any] = ["vault": "social", "account": key, "label": name == Platform.all[key]?.label ? "" : name, "login": login, "icon": icon]
             let host = Platform.host(site)
             body["site"] = host == Platform.all[key]?.site ? "" : host
             try await self.callStatus("account", body)
