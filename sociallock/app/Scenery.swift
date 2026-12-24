@@ -8,18 +8,48 @@ import SwiftUI
 /// A sheet with a little shade towards its edges. The window's own sheet has been folded into a hat once.
 struct Paper: View {
     var folded = false
+    @Environment(\.paperTab) private var paperTab
+    @Environment(\.lockProgress) private var lockProgress
+    @Environment(\.accessibilityReduceMotion) private var still
+
     var body: some View {
-        Ink.paper.overlay(Ink.tooth.resizable(resizingMode: .tile))
-            .overlay {
-                Canvas { c, s in
-                    let far = hypot(s.width, s.height) / 2
-                    c.fill(Path(CGRect(origin: .zero, size: s)), with: .radialGradient(Gradient(stops: [.init(color: .clear, location: 0.55), .init(color: Ink.dark.opacity(0.045), location: 1)]),
-                                                                                      center: CGPoint(x: s.width * 0.46, y: s.height * 0.42), startRadius: 0, endRadius: far))
-                    if folded { creases(c, s) }
-                    fibres(c, s)
+        TimelineView(.periodic(from: .now, by: 300)) { context in
+            let warmth = PaperMood.baseColor(for: context.date)
+            warmth
+                .overlay(tabWash.opacity(folded ? 1 : 0.35))
+                .overlay(Ink.tooth.resizable(resizingMode: .tile))
+                .overlay {
+                    Canvas { c, s in
+                        let far = hypot(s.width, s.height) / 2
+                        c.fill(Path(CGRect(origin: .zero, size: s)), with: .radialGradient(Gradient(stops: [.init(color: .clear, location: 0.55), .init(color: Ink.dark.opacity(0.045), location: 1)]),
+                                                                                          center: CGPoint(x: s.width * 0.46, y: s.height * 0.42), startRadius: 0, endRadius: far))
+                        if folded {
+                            watercolourAndCoffee(c, s)
+                            creases(c, s)
+                            wornEdges(c, s)
+                            binderHoles(c, s)
+                            marginDoodles(c, s)
+                            if let p = lockProgress { lockMargin(c, s, progress: p) }
+                        }
+                        fibres(c, s)
+                    }
                 }
-            }
-            .ignoresSafeArea().accessibilityHidden(true)
+                .overlay {
+                    if folded && !still { PaperLight() }
+                }
+                .animation(.smooth(duration: 0.45), value: paperTab)
+        }
+        .ignoresSafeArea().accessibilityHidden(true)
+    }
+
+    /// Subtle per-tab accent wash: graphite stays dominant, just a whisper of different paper stock.
+    private var tabWash: some View {
+        let tint: Color = switch paperTab {
+        case "mac": Color(hex: 0xD7E6F5, opacity: 0.24)         // cool blueprint tint
+        case "iphone", "ipad": Color(hex: 0xEEE3CC, opacity: 0.24) // subtle parchment
+        default: Color(hex: 0xF5EBD6, opacity: 0.16)            // warm ivory
+        }
+        return LinearGradient(colors: [tint, .clear, tint.opacity(0.6)], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
     /// The folds of a paper hat: down the middle, across, and two corners turned in. One side of a fold catches less light.
@@ -38,6 +68,167 @@ struct Paper: View {
         }
     }
 
+    /// Soft graphite edge wear and thumb-worn corners.
+    private func wornEdges(_ c: GraphicsContext, _ s: CGSize) {
+        let edgeDepth: CGFloat = 22
+        let topG = Gradient(colors: [Ink.dark.opacity(0.032), .clear])
+        c.fill(Path(CGRect(x: 0, y: 0, width: s.width, height: edgeDepth)), with: .linearGradient(topG, startPoint: .zero, endPoint: CGPoint(x: 0, y: edgeDepth)))
+        c.fill(Path(CGRect(x: 0, y: s.height - edgeDepth, width: s.width, height: edgeDepth)), with: .linearGradient(topG, startPoint: CGPoint(x: 0, y: s.height), endPoint: CGPoint(x: 0, y: s.height - edgeDepth)))
+        c.fill(Path(CGRect(x: 0, y: 0, width: edgeDepth, height: s.height)), with: .linearGradient(topG, startPoint: .zero, endPoint: CGPoint(x: edgeDepth, y: 0)))
+        c.fill(Path(CGRect(x: s.width - edgeDepth, y: 0, width: edgeDepth, height: s.height)), with: .linearGradient(topG, startPoint: CGPoint(x: s.width, y: 0), endPoint: CGPoint(x: s.width - edgeDepth, y: 0)))
+
+        // Tiny deckled / thumb-worn corners
+        let cornerR = min(90, s.width * 0.14)
+        for pt in [CGPoint(x: s.width, y: 0), CGPoint(x: s.width, y: s.height), CGPoint(x: 0, y: s.height)] {
+            c.fill(Path(ellipseIn: CGRect(x: pt.x - cornerR, y: pt.y - cornerR, width: cornerR * 2, height: cornerR * 2)),
+                   with: .radialGradient(Gradient(colors: [Color(hex: 0x8F7E62, opacity: 0.048), .clear]), center: pt, startRadius: 0, endRadius: cornerR))
+        }
+    }
+
+    /// Subtle punched notebook holes and a faint vertical margin line along the left edge.
+    private func binderHoles(_ c: GraphicsContext, _ s: CGSize) {
+        let marginX: CGFloat = 30
+        var marginLine = Path()
+        marginLine.move(to: CGPoint(x: marginX, y: 0))
+        marginLine.addLine(to: CGPoint(x: marginX, y: s.height))
+        c.stroke(marginLine, with: .color(Color(hex: 0xB87B72, opacity: 0.09)), lineWidth: 0.8)
+
+        let holeX: CGFloat = 13.5, r: CGFloat = 5.2
+        let count = max(3, min(8, Int(s.height / 140)))
+        let step = s.height / CGFloat(count + 1)
+        for i in 1...count {
+            let cy = step * CGFloat(i)
+            let rect = CGRect(x: holeX - r, y: cy - r, width: r * 2, height: r * 2)
+            // Soft inner shadow + paper rim
+            c.fill(Path(ellipseIn: rect), with: .radialGradient(Gradient(colors: [Ink.dark.opacity(0.065), Ink.dark.opacity(0.02)]), center: CGPoint(x: holeX - 1.2, y: cy - 1.2), startRadius: 0, endRadius: r * 1.15))
+            c.stroke(Path(ellipseIn: rect), with: .color(Ink.dark.opacity(0.09)), lineWidth: 0.7)
+            var rim = Path()
+            rim.addArc(center: CGPoint(x: holeX, y: cy), radius: r + 0.6, startAngle: .degrees(10), endAngle: .degrees(140), clockwise: false)
+            c.stroke(rim, with: .color(.white.opacity(0.55)), lineWidth: 0.8)
+        }
+    }
+
+    /// Ultra-faint, seed-fixed warm watercolour wash and a pale coffee ring in the outer corner.
+    private func watercolourAndCoffee(_ c: GraphicsContext, _ s: CGSize) {
+        // Warm wash blooming gently near the top-right corner
+        let washCenter = CGPoint(x: s.width - 36, y: 42)
+        c.fill(Path(ellipseIn: CGRect(x: washCenter.x - 190, y: washCenter.y - 140, width: 380, height: 280)),
+               with: .radialGradient(Gradient(stops: [.init(color: Color(hex: 0xC9A875, opacity: 0.055), location: 0),
+                                                      .init(color: Color(hex: 0xD8BC8E, opacity: 0.025), location: 0.55),
+                                                      .init(color: .clear, location: 1)]),
+                                     center: washCenter, startRadius: 0, endRadius: 190))
+
+        // Tiny pale coffee-ring tucked near the upper-right margin
+        let ringCenter = CGPoint(x: s.width - 28, y: min(175, s.height * 0.24))
+        let baseR: CGFloat = 34
+        var ring = Path()
+        var dice = Dice(77)
+        let steps = 40
+        for i in 0...steps {
+            let a = Double(i) / Double(steps) * 2 * .pi
+            let r = baseR + dice.around(1.6) + sin(a * 3) * 1.4
+            let pt = CGPoint(x: ringCenter.x + cos(a) * r, y: ringCenter.y + sin(a) * r)
+            if i == 0 { ring.move(to: pt) } else { ring.addLine(to: pt) }
+        }
+        ring.closeSubpath()
+        c.stroke(ring, with: .color(Color(hex: 0x9E7B4F, opacity: 0.06)), lineWidth: 2.6)
+        c.stroke(ring, with: .color(Color(hex: 0x8A673B, opacity: 0.045)), lineWidth: 0.8)
+    }
+
+    /// Tiny, very low-contrast pencil marginalia tucked in the outer gutters (easter eggs).
+    private func marginDoodles(_ c: GraphicsContext, _ s: CGSize) {
+        let ink = Ink.dark.opacity(0.095)
+        // 1. Greek meander motif in the right margin near top
+        if s.height > 260 {
+            var m = Path()
+            let mx = s.width - 22, my: CGFloat = 108, u: CGFloat = 4.5
+            m.move(to: CGPoint(x: mx, y: my))
+            for k in 0..<3 {
+                let y = my + CGFloat(k) * (u * 4)
+                m.addLines([
+                    CGPoint(x: mx + u * 2, y: y), CGPoint(x: mx + u * 2, y: y + u * 2.5),
+                    CGPoint(x: mx + u * 0.6, y: y + u * 2.5), CGPoint(x: mx + u * 0.6, y: y + u * 1.3),
+                    CGPoint(x: mx + u * 1.3, y: y + u * 1.3), CGPoint(x: mx + u * 1.3, y: y + u * 3.4),
+                    CGPoint(x: mx, y: y + u * 3.4), CGPoint(x: mx, y: y + u * 4),
+                ])
+            }
+            c.stroke(m, with: .color(ink), lineWidth: 0.8)
+        }
+
+        // 2. Tiny compass star in the right margin
+        if s.height > 420 {
+            let cx = s.width - 15, cy = s.height * 0.56, r: CGFloat = 7
+            var compass = Path()
+            compass.addEllipse(in: CGRect(x: cx - r * 0.45, y: cy - r * 0.45, width: r * 0.9, height: r * 0.9))
+            compass.move(to: CGPoint(x: cx, y: cy - r)); compass.addLine(to: CGPoint(x: cx, y: cy + r))
+            compass.move(to: CGPoint(x: cx - r, y: cy)); compass.addLine(to: CGPoint(x: cx + r, y: cy))
+            c.stroke(compass, with: .color(ink), lineWidth: 0.75)
+        }
+
+        // 3. Tiny olive leaf sprig in the right margin
+        if s.height > 520 {
+            let ox = s.width - 15, oy = s.height * 0.72
+            var sprig = Path()
+            sprig.move(to: CGPoint(x: ox, y: oy + 16))
+            sprig.addQuadCurve(to: CGPoint(x: ox - 1, y: oy - 16), control: CGPoint(x: ox + 3, y: oy))
+            for dy in [-9.0, -2.0, 5.0] {
+                sprig.move(to: CGPoint(x: ox, y: oy + CGFloat(dy)))
+                sprig.addQuadCurve(to: CGPoint(x: ox - 6, y: oy + CGFloat(dy) - 4), control: CGPoint(x: ox - 4, y: oy + CGFloat(dy) + 1))
+                sprig.move(to: CGPoint(x: ox, y: oy + CGFloat(dy) + 2))
+                sprig.addQuadCurve(to: CGPoint(x: ox + 6, y: oy + CGFloat(dy) - 2), control: CGPoint(x: ox + 4, y: oy + CGFloat(dy) + 3))
+            }
+            c.stroke(sprig, with: .color(ink), lineWidth: 0.75)
+        }
+
+        // 4. Tiny hourglass in the left margin (between binder holes)
+        if s.height > 360 {
+            let hx: CGFloat = 14, hy = s.height * 0.36
+            var hg = Path()
+            hg.addLines([CGPoint(x: hx - 4.5, y: hy - 6), CGPoint(x: hx + 4.5, y: hy - 6),
+                         CGPoint(x: hx - 4.5, y: hy + 6), CGPoint(x: hx + 4.5, y: hy + 6),
+                         CGPoint(x: hx - 4.5, y: hy - 6)])
+            c.stroke(hg, with: .color(ink), lineWidth: 0.7)
+        }
+
+        // 5. Little wave lines in the bottom-left margin
+        if s.height > 480 {
+            let wx: CGFloat = 8, wy = s.height - 96
+            var w = Path()
+            for r in 0..<2 {
+                let y = wy + CGFloat(r) * 5
+                w.move(to: CGPoint(x: wx, y: y))
+                w.addCurve(to: CGPoint(x: wx + 15, y: y), control1: CGPoint(x: wx + 5, y: y - 3), control2: CGPoint(x: wx + 10, y: y + 3))
+            }
+            c.stroke(w, with: .color(ink), lineWidth: 0.75)
+        }
+    }
+
+    /// Subtle vertical progress hairline in the right margin showing how close the seal is to unlocking.
+    private func lockMargin(_ c: GraphicsContext, _ s: CGSize, progress: Double) {
+        let p = max(0, min(1, progress))
+        let x = s.width - 6, top: CGFloat = 78, bottom = s.height - 156
+        guard bottom > top + 40 else { return }
+        let span = bottom - top, filledY = bottom - span * CGFloat(p)
+
+        var track = Path()
+        track.move(to: CGPoint(x: x, y: top))
+        track.addLine(to: CGPoint(x: x, y: bottom))
+        c.stroke(track, with: .color(Ink.dark.opacity(0.08)), lineWidth: 1.1)
+
+        if p > 0 {
+            var filled = Path()
+            filled.move(to: CGPoint(x: x, y: bottom))
+            filled.addLine(to: CGPoint(x: x, y: filledY))
+            c.stroke(filled, with: .color(Color(hex: 0xC8963E, opacity: 0.55)), lineWidth: 1.8)
+
+            let d: CGFloat = 3.2
+            var diamond = Path()
+            diamond.addLines([CGPoint(x: x, y: filledY - d), CGPoint(x: x + d, y: filledY), CGPoint(x: x, y: filledY + d), CGPoint(x: x - d, y: filledY)])
+            diamond.closeSubpath()
+            c.fill(diamond, with: .color(Color(hex: 0xC8963E, opacity: 0.75)))
+        }
+    }
+
     private func fibres(_ c: GraphicsContext, _ s: CGSize) {
         var dice = Dice(11), all = Path()
         for _ in 0..<70 {
@@ -50,12 +241,143 @@ struct Paper: View {
     }
 }
 
+/// Time-of-day paper warmth: cool crisp morning → neutral midday → warm cream dusk → candlelit ivory night (never dark mode).
+enum PaperMood {
+    static func baseColor(for date: Date) -> Color {
+        let c = rgb(for: date)
+        return Color(.sRGB, red: c.0, green: c.1, blue: c.2)
+    }
+    static var now: Color { baseColor(for: Date()) }
+    /// Goes up every half hour: then what's tinted is tinted again.
+    static var hour: Int { Int(Date().timeIntervalSince1970 / 1800) }
+
+    /// A drawing on this hour's paper: its white parts are the paper, not brighter than it.
+    static func tinted(_ image: CGImage) -> CGImage {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let c = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return image }
+        let all = CGRect(x: 0, y: 0, width: image.width, height: image.height), p = rgb(for: Date())
+        c.draw(image, in: all)
+        guard let bytes = c.data?.assumingMemoryBound(to: UInt8.self) else { return image }
+        let scale = [p.2, p.1, p.0].map { part in (0..<256).map { UInt8(Double($0) * min(1, part / 0.984)) } }  // blue, green, red
+        for y in 0..<image.height {
+            let row = bytes + y * c.bytesPerRow
+            for x in 0..<image.width where row[x * 4 + 3] > 0 {
+                for k in 0..<3 { row[x * 4 + k] = scale[k][Int(row[x * 4 + k])] }
+            }
+        }
+        return c.makeImage() ?? image
+    }
+
+    /// The same for the pictures of the sea, each tinted once.
+    @MainActor static func sprite(_ image: CGImage) -> CGImage {
+        if hour != spritesOf { sprites = [:]; spritesOf = hour }
+        if let done = sprites[ObjectIdentifier(image)] { return done }
+        let new = tinted(image)
+        sprites[ObjectIdentifier(image)] = new
+        return new
+    }
+    @MainActor private static var sprites: [ObjectIdentifier: CGImage] = [:]
+    @MainActor private static var spritesOf = 0
+
+    private static func rgb(for date: Date) -> (Double, Double, Double) {
+        let comp = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let hour = Double(comp.hour ?? 12) + Double(comp.minute ?? 0) / 60.0
+        let stops: [(Double, Double, Double, Double)] = [
+            (0,  0.945, 0.933, 0.905), // quiet candlelit ivory night
+            (5,  0.948, 0.938, 0.916), // pre-dawn
+            (8,  0.958, 0.972, 0.986), // cool crisp morning
+            (12, 0.984, 0.984, 0.984), // neutral midday (Ink.paper)
+            (16, 0.982, 0.978, 0.968), // soft afternoon
+            (19, 0.973, 0.949, 0.906), // warm cream dusk
+            (22, 0.952, 0.939, 0.912), // quiet candlelit evening
+            (24, 0.945, 0.933, 0.905), // midnight wrap
+        ]
+        var a = stops[0], b = stops[1]
+        for i in 0..<(stops.count - 1) {
+            if hour >= stops[i].0 && hour <= stops[i + 1].0 { a = stops[i]; b = stops[i + 1]; break }
+        }
+        let t = (hour - a.0) / max(0.001, b.0 - a.0)
+        let s = t * t * (3 - 2 * t)
+        return (a.1 + (b.1 - a.1) * s, a.2 + (b.2 - a.2) * s, a.3 + (b.3 - a.3) * s)
+    }
+}
+
+/// Pure CALayer desk-lamp highlight that follows the cursor softly over the paper.
+private struct PaperLight: NSViewRepresentable {
+    func makeNSView(context: Context) -> PaperLightView { PaperLightView() }
+    func updateNSView(_ nsView: PaperLightView, context: Context) {}
+}
+
+private final class PaperLightView: NSView {
+    private let glow = CAGradientLayer()
+    private var area: NSTrackingArea?
+    private weak var host: NSView?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        glow.type = .radial
+        glow.colors = [
+            CGColor(srgbRed: 1, green: 0.98, blue: 0.93, alpha: 0.16),
+            CGColor(srgbRed: 1, green: 0.98, blue: 0.93, alpha: 0),
+        ]
+        glow.locations = [0, 1]
+        glow.startPoint = CGPoint(x: 0.46, y: 0.42)
+        glow.endPoint = CGPoint(x: 1.0, y: 1.0)
+        glow.opacity = 0
+        layer?.addSublayer(glow)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        glow.frame = bounds
+        CATransaction.commit()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let area { host?.removeTrackingArea(area) }
+        area = nil; host = nil
+        guard let v = window?.contentView else { return }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+        v.addTrackingArea(a)
+        area = a; host = v
+    }
+    override func mouseMoved(with e: NSEvent) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        let nx = max(0, min(1, p.x / bounds.width))
+        let ny = max(0, min(1, p.y / bounds.height))
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.18)
+        glow.startPoint = CGPoint(x: nx, y: ny)
+        glow.endPoint = CGPoint(x: nx + 0.55, y: ny + 0.55)
+        glow.opacity = 1
+        CATransaction.commit()
+    }
+    override func mouseEntered(with e: NSEvent) { mouseMoved(with: e) }
+    override func mouseExited(with e: NSEvent) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.35)
+        glow.opacity = 0
+        CATransaction.commit()
+    }
+}
+
 // MARK: - The sea
 
 extension EnvironmentValues {
     /// Forms on the window's own pages end at the sea. Sheets don't.
     var seaside: Bool { get { self[Seaside.self] } set { self[Seaside.self] = newValue } }
     private struct Seaside: EnvironmentKey { static let defaultValue = false }
+    /// Current tab name so the paper stock tint shifts subtly per tab.
+    var paperTab: String { get { self[PaperTab.self] } set { self[PaperTab.self] = newValue } }
+    private struct PaperTab: EnvironmentKey { static let defaultValue = "passwords" }
+    /// Optional 0...1 lock progress for the margin hairline and lighthouse beacon.
+    var lockProgress: Double? { get { self[LockProgressKey.self] } set { self[LockProgressKey.self] = newValue } }
+    private struct LockProgressKey: EnvironmentKey { static let defaultValue: Double? = nil }
 }
 
 /// A picture that moves. SwiftUI would redraw the whole page for every step; layers only have to be put somewhere else.
@@ -150,7 +472,8 @@ final class StageView: NSView {
             return l
         }()
         there.insert(name)
-        if l.contents as AnyObject? !== s.image { l.contents = s.image }
+        let image = s.image.map(PaperMood.sprite)
+        if l.contents as AnyObject? !== image { l.contents = image }
         l.bounds = CGRect(origin: .zero, size: s.size)
         l.anchorPoint = CGPoint(x: s.middle.x / s.size.width, y: s.middle.y / s.size.height)
         l.position = CGPoint(x: x, y: y)
@@ -162,11 +485,12 @@ final class StageView: NSView {
 /// The clock on the wall decides where everything is, so the ship has sailed on when you come back.
 struct Sea: View {
     private static let height = 150.0
-    var body: some View { Stage { stage, size, t in stage.sea(size, t) }.frame(height: Self.height).frame(maxWidth: .infinity) }
+    @Environment(\.lockProgress) private var lockProgress
+    var body: some View { Stage { stage, size, t in stage.sea(size, t, progress: lockProgress) }.frame(height: Self.height).frame(maxWidth: .infinity) }
 }
 
 private extension StageView {
-    func sea(_ size: CGSize, _ t: Double) {
+    func sea(_ size: CGSize, _ t: Double, progress: Double?) {
         let w = size.width, h = size.height, horizon = h * 0.56
         func across(_ secs: Double, _ from: Double = 0, room: Double) -> Double { (t / secs + from).truncatingRemainder(dividingBy: 1) * (w + 2 * room) - room }
 
@@ -182,6 +506,12 @@ private extension StageView {
         put("cloud1", Drawings.cloud, across(560, 0.55, room: 70), h * 0.34, z: 2, size: 0.75)
         for i in 0...Int(w / Drawings.wide) { put("horizon\(i)", Drawings.horizon, Double(i) * Drawings.wide, horizon, z: 3) }
         put("hills", Drawings.hills, w * 0.7, horizon, z: 3)
+        if let p = progress {
+            let lx = w * 0.7 + 22, ly = horizon - 15
+            put("lighthouse", Drawings.lighthouse, lx, ly, z: 4)
+            let glow = 0.28 + 0.72 * max(0, min(1, p))
+            put("beacon", Drawings.beacon, lx, ly - 17, z: 5, size: 0.85 + 0.3 * sin(t * 1.4), opacity: glow * (0.7 + 0.3 * sin(t * 1.4)))
+        }
         put("island", Drawings.island, 30, horizon + 3, z: 4)
         for (i, (x, y, k)) in [(74.0, -29.0, 1.0), (84, -24, 0.78), (2, -30, 0.85)].enumerated() {
             put("cypress\(i)", Drawings.cypress, 30 + x, horizon + 3 + y, z: 5, turn: sin(t * 0.8) * 0.03 + sin(t * 0.8 + x) * 0.015, size: k)
@@ -288,6 +618,20 @@ struct Scribbling: View {
     static let hills = Sprite(CGSize(width: 132, height: 26), middle: CGPoint(x: 64, y: 22)) { g in
         g.fill(lines("hills", width: 1.1, [[-60, 0, -40, -8, -26, -10, -12, -4, 4, -15, 22, -17, 40, -6, 62, 0]]), pale)
         g.fill(lines("hillshade", width: 0.9, [[12, -13, 6, -2], [20, -14, 13, -2], [27, -12, 20, -2], [34, -8, 28, -2], [-28, -8, -33, -2], [-21, -7, -26, -2]]), pale)
+    }
+
+    static let lighthouse = Sprite(CGSize(width: 24, height: 34), middle: CGPoint(x: 12, y: 32)) { g in
+        var body = Path()
+        body.addLines([CGPoint(x: -5, y: 0), CGPoint(x: -3, y: -18), CGPoint(x: 3, y: -18), CGPoint(x: 5, y: 0)])
+        body.closeSubpath()
+        g.fill(body, paper)
+        g.fill(lines("lighthouse", width: 1.1, wobble: 0.2, curved: false, [[-5, 0, -3, -18, 3, -18, 5, 0], [-4.2, -7, 4.2, -7], [-3.6, -13, 3.6, -13], [-4.2, -18, 0, -23, 4.2, -18]]), lead)
+    }
+
+    static let beacon = Sprite(CGSize(width: 36, height: 36), middle: CGPoint(x: 18, y: 18)) { g in
+        let box = CGRect(x: -14, y: -14, width: 28, height: 28)
+        g.inside(Path(ellipseIn: box)) { g.fill(Hatch(gap: 2.2, width: 2, seed: 13).path(in: box.insetBy(dx: -2, dy: -2)), ink(0xFFD53A, 0.55)) }
+        g.fill(Path(ellipseIn: CGRect(x: -3, y: -3, width: 6, height: 6)), ink(0xFFD53A, 0.95))
     }
 
     /// Home: a hill with a temple. Its cypresses move, so they're drawn on their own.

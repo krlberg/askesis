@@ -43,16 +43,33 @@ final class AppModel: ObservableObject {
     @Published var sealingSaved: String?
     static let tabs = ["passwords", "mac", "iphone", "ipad"]
     @Published var tab = "passwords"
+    @Published var tabDirection = 1  // 1 forward, -1 backward (for page-turn transition)
 
     func selectTab(_ key: String) {
-        guard unlocked, main.exists, Self.tabs.contains(key) else { return }
+        guard unlocked, main.exists, Self.tabs.contains(key), key != tab else { return }
+        let oldIndex = Self.tabs.firstIndex(of: tab) ?? 0
+        let newIndex = Self.tabs.firstIndex(of: key) ?? 0
+        tabDirection = newIndex >= oldIndex ? 1 : -1
         tab = key
     }
 
     func stepTab(_ delta: Int) {
         guard unlocked, main.exists else { return }
         let i = Self.tabs.firstIndex(of: tab) ?? 0
+        tabDirection = delta >= 0 ? 1 : -1
         tab = Self.tabs[(i + delta + Self.tabs.count) % Self.tabs.count]
+    }
+
+    /// 0...1: how far along the sealed password that opens next is. Nil if nothing is sealed.
+    var lockProgress: Double? {
+        var vaults = ownVaults.filter { (main.accounts[$0.account]?.passwords ?? 0) > 0 }.map { vault($0.name) }
+        if main.exists, main.accounts.values.contains(where: { $0.vault == nil && $0.passwords > 0 }) { vaults.append(main) }
+        let at = now.timeIntervalSince1970
+        return vaults.filter { !$0.isOpen(at: now) }.compactMap { v -> (left: Double, done: Double)? in
+            if v.method == "puzzle" { let p = v.puzzleProgress ?? 0; return ((v.puzzleDays ?? 0) * 86400 * (1 - p), p) }
+            guard let start = v.createdTs, v.unlockTs > start else { return nil }
+            return (v.unlockTs - at, (at - start) / (v.unlockTs - start))
+        }.min { $0.left < $1.left }.map { max(0, min(1, $0.done)) }
     }
     @Published var savingNote: String?
     @Published var passwordPlaces: [PasswordPlace] = []

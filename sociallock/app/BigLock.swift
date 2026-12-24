@@ -170,6 +170,7 @@ extension View {
 struct LockStage: View {
     let scene: LockScene
     let dismiss: () -> Void
+    private let paper = PaperMood.now
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var there = false
     @State private var open: Double
@@ -191,7 +192,7 @@ struct LockStage: View {
     var body: some View {
         ZStack {
             Color(hex: 0xBDBDC2).opacity(0.8)
-            RadialGradient(colors: [Ink.paper, Ink.paper.opacity(0.94), Ink.paper.opacity(0)], center: .center, startRadius: 60, endRadius: 330)
+            RadialGradient(colors: [paper, paper.opacity(0.94), paper.opacity(0)], center: .center, startRadius: 60, endRadius: 330)
             VStack(spacing: 20) {
                 ZStack {
                     if scene.kind == .unlocked {
@@ -279,7 +280,7 @@ struct Padlock: View {
     var body: some View {
         ZStack(alignment: .top) {
             ZStack {
-                Shackle(part: .metal, seed: seed).fill(Ink.paper)
+                Shackle(part: .metal, seed: seed).fill(PaperMood.now)
                 Hatch(gap: 4.2, width: 1.6, seed: 21).fill(Ink.paleLead).mask { Shackle(part: .metal, seed: seed).fill(.black) }
                 Shackle(part: .lines, seed: seed).fill(Ink.lead)
             }
@@ -287,7 +288,7 @@ struct Padlock: View {
             .rotationEffect(.degrees(13 * open), anchor: UnitPoint(x: 119.0 / 156, y: 96.0 / 170))
             .offset(y: -30 * open)
             ZStack {
-                RoundedRectangle(cornerRadius: 20).inset(by: 2).fill(Ink.paper)
+                RoundedRectangle(cornerRadius: 20).inset(by: 2).fill(PaperMood.now)
                 ZStack {
                     Hatch(gap: 3, width: 2.7, seed: 4).fill(Ink.crayon(Self.brass)).opacity(0.85)
                     Hatch(gap: 4.6, width: 1.7, seed: 8).fill(Ink.paleLead).frame(width: 46).frame(maxWidth: .infinity, alignment: .trailing)

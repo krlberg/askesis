@@ -32,14 +32,14 @@ private struct Heads: Decodable {
     /// The drawing at the size it's shown (he's `height` tall), so nothing has to be resized when he moves. Eyes that are
     /// half or fully closed are laid over the same head.
     fileprivate static func page(_ name: String, lids: Int = 2, height: CGFloat) -> CGImage? {
-        let key = "\(name) \(lids) \(Int(height))"
+        let key = "\(name) \(lids) \(Int(height)) \(PaperMood.hour)"
         turned += 1
         if let p = pages[key] { pages[key]!.used = turned; return p.image }
         var over: (CGImage, CGRect)?
         if lids < 2, let q = Heads.all?.heads[String(name.dropFirst(5))]?.patch, let i = picture(name + (lids == 1 ? "-half" : "-shut")) {
             over = (i, CGRect(x: q[0], y: q[1], width: q[2], height: q[3]))
         }
-        guard let whole = picture(name), let p = unpacked(whole, over, height) else { return nil }
+        guard let whole = picture(name), let p = unpacked(whole, over, height).map(PaperMood.tinted) else { return nil }
         if pages.count >= 16, let old = pages.min(by: { $0.value.used < $1.value.used }) { pages[old.key] = nil }
         pages[key] = (p, turned)
         return p

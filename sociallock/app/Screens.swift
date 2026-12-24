@@ -6,6 +6,7 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         Group {
@@ -20,18 +21,31 @@ struct RootView: View {
             } else {
                 VStack(spacing: 0) {
                     TopBar()
-                    switch model.tab {
-                    case "iphone": PhoneView(device: .iphone)
-                    case "ipad": PhoneView(device: .ipad)
-                    case "mac": MacView()
-                    default: HomeView()
+                    ZStack {
+                        Group {
+                            switch model.tab {
+                            case "iphone": PhoneView(device: .iphone)
+                            case "ipad": PhoneView(device: .ipad)
+                            case "mac": MacView()
+                            default: HomeView()
+                            }
+                        }
+                        .id(model.tab)
+                        .transition(still ? .identity : .asymmetric(
+                            insertion: .opacity.combined(with: .offset(x: CGFloat(model.tabDirection) * 26)),
+                            removal: .opacity.combined(with: .offset(x: CGFloat(-model.tabDirection) * 20))
+                        ))
                     }
+                    .clipped()
+                    .animation(still ? nil : .smooth(duration: 0.28), value: model.tab)
                     ClipboardStatus()
                 }
                 .ignoresSafeArea(.container, edges: .top)
             }
         }
         .navigationTitle("Askesis")
+        .environment(\.paperTab, model.tab)
+        .environment(\.lockProgress, model.lockProgress)
         .onPaper(folded: true)
         .frame(minWidth: 520, minHeight: 480)
         .lockCurtain()
@@ -93,7 +107,7 @@ struct TopBar: View {
 
     private func tab(_ title: String, _ key: String) -> some View {
         let on = model.tab == key || (key == "passwords" && passwords)
-        return Button { model.tab = key } label: {
+        return Button { model.selectTab(key) } label: {
             Text(title).font(.hand(19)).foregroundStyle(on ? Ink.dark : Ink.soft)
                 .highlighted(on, seed: key.seed)
                 .padding(.vertical, 5)
