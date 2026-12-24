@@ -53,6 +53,8 @@ final class AppModel: ObservableObject {
     @Published var phoneInstalling: Handheld?
     @Published var phonePasswordText: String?
     @Published var opened: [String: [OpenedAccount]] = [:]
+    @Published var lockScene: LockScene?  // the big lock in front of everything (BigLock.swift)
+    let waitlist = Waitlist()
 
     private var ticker: Timer?
     private var poller: Timer?
@@ -117,6 +119,7 @@ final class AppModel: ObservableObject {
                 // Nobody's looking: it catches up when you come back to it.
                 guard let self, self.lockFlow == nil, NSApp.isActive || self.solvingSomething else { return }
                 await self.refresh(quiet: true)
+                if self.unlocked { await self.checkWaiting() }
             }
         }
         poller?.tolerance = 10
@@ -193,6 +196,7 @@ final class AppModel: ObservableObject {
         if let s = status {
             autoOpen(s)
             Task { await checkPasswords() }
+            Task { await checkWaiting(); celebrate() }
             if s.protection.state == "none" && s.main.exists { protecting = ProtectTarget(renewing: false) }
         }
     }
@@ -294,6 +298,7 @@ final class AppModel: ObservableObject {
         openTried = []
         if !busy { protecting = nil }  // while it's saving, let it finish and say how it went
         merging = false
+        lockScene = nil
         Task { try? await callStatus("lock") }
     }
 
@@ -319,6 +324,7 @@ final class AppModel: ObservableObject {
     private func tick() {
         let n = Date()
         if let c = clipUntil, c <= n { clipUntil = nil }
+        if waitlist.anyOpened { celebrate() }
         // Redraw every second only when something on screen ticks in seconds; otherwise once a minute. (The clipboard
         // countdown ticks by itself.)
         let fast = [main, backup].contains { $0.exists && abs($0.unlockTs - n.timeIntervalSince1970) < 3600 }
@@ -344,6 +350,7 @@ final class AppModel: ObservableObject {
     private var solvingSomething: Bool { main.solving || backup.solving || main.accounts.values.contains { $0.solving } }
 
     func apply(_ s: AppStatus) {
+        watchVaults(s)
         guard s != status else { autoOpen(s); return }  // the same as before: nothing to draw again
         status = s
         if s.clipUntil > Date().timeIntervalSince1970 { clipUntil = Date(timeIntervalSince1970: s.clipUntil) }
@@ -371,6 +378,8 @@ final class AppModel: ObservableObject {
             Task {
                 if let r = try? await self.call("open", ["vault": name], as: OpenedVault.self) {
                     withAnimation(.smooth(duration: 0.3)) { self.opened[name] = r.accounts }
+                    self.waitlist.opened("vault:" + name)
+                    self.celebrate()
                 }
             }
         }
@@ -605,15 +614,13 @@ final class AppModel: ObservableObject {
 
     /// Lock again with the same password (nothing changes on the site).
     func reseal(_ account: String, _ choice: SealChoice) {
-        run {
+        resealing = nil
+        locking(main.platform(account).label, choice.lockedText) {
             try self.needProtection()
             var body = choice.body
             body["account"] = account
-            let s = try await self.callStatus("reseal", body)
-            self.resealing = nil
-            Epictetus.smile()
+            try await self.callStatus("reseal", body)
             for k in self.opened.keys where k.hasPrefix("own-\(account)") { self.opened[k] = nil }
-            self.show("Locked again with the same password. Saved on this Mac + \(s.verified ?? 0) copies.")
         }
     }
 
@@ -653,14 +660,12 @@ final class AppModel: ObservableObject {
     }
 
     func sealSaved(_ account: String, _ choice: SealChoice) {
-        run {
+        sealingSaved = nil
+        locking(main.platform(account).label, choice.lockedText) {
             try self.needProtection()
             var body = choice.body
             body["account"] = account
-            let s = try await self.callStatus("seal-saved", body)
-            self.sealingSaved = nil
-            Epictetus.smile()
-            self.show("Sealed, with \(s.verified ?? 0) copies. The unsealed copies are deleted.")
+            try await self.callStatus("seal-saved", body)
         }
     }
 

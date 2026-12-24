@@ -296,7 +296,7 @@ struct Boil<Content: View>: View {
 /// Every symbol in the app, as a few strokes in a 24 x 24 box.
 enum Mark: String {
     case envelope, cloud, at, chat, camera, briefcase, note, arrowUp, cross, person
-    case lock, key, plus, minus, dots, ok, warning, clipboard, clock, drive, calendar, touch, down, back, forward, paper, bullet, tick, circle
+    case lock, key, plus, minus, dots, ok, warning, clipboard, clock, drive, calendar, touch, down, back, forward, paper, bullet, tick, circle, archive
 
     fileprivate typealias S = (curved: Bool, p: [Double])
     fileprivate static func ring(_ x: Double, _ y: Double, _ r: Double, _ ry: Double? = nil) -> S {
@@ -336,6 +336,7 @@ enum Mark: String {
         case .bullet: return [Mark.ring(12, 12, 2.2), Mark.ring(12, 12, 1)]
         case .tick: return [(false, [3.6, 12.6, 9.6, 19.4, 21.4, 3.6])]
         case .circle: return [Mark.ring(12, 12, 9.2)]
+        case .archive: return [(false, [2.6, 4.4, 21.4, 4.2, 21.5, 9.2, 2.5, 9.4, 2.7, 4.1]), (false, [4.2, 9.4, 4.4, 20.4, 19.7, 20.2, 19.8, 9.2]), (false, [9.2, 13.2, 14.9, 13])]
         }
     }
 }

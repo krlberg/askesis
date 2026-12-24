@@ -22,7 +22,7 @@ def compile_app(src: Path, out: Path) -> None:
     _run(["strip", "-x", out])  # names only a debugger needs: half the size
 
 
-ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "others.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py")
+ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "others.py", "mac.py", "macguard.py", "archive.py", "cli.py", "ui.py", "appbuild.py")
 
 # The engine's launcher inside the app. It handles passwords, so it runs on Apple's Python in isolated mode: no
 # settings from the environment and no code from folders other apps can write to. (The puzzle solver, which never

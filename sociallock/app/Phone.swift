@@ -30,11 +30,24 @@ private struct PhonePassword: Decodable { var password: String }
 
 extension AppModel {
     func phone(_ d: Handheld, _ path: String, _ body: [String: Any] = [:]) {
-        run { self.phones[d] = try await self.call(path, body.merging(["device": d.rawValue]) { a, _ in a }, as: PhoneStatus.self) }
+        run { self.show(d, try await self.call(path, body.merging(["device": d.rawValue]) { a, _ in a }, as: PhoneStatus.self)) }
+    }
+
+    /// It's installed there, so it's on.
+    func phoneInstalled(_ d: Handheld, _ lock: PhoneStatus.Lock) {
+        phoneInstalling = nil
+        locking(d.name, SealWords.locked(until: lock.end, puzzle: 0)) {
+            self.show(d, try await self.call("phone-confirm", ["id": lock.id, "device": d.rawValue], as: PhoneStatus.self))
+        }
+    }
+
+    private func show(_ d: Handheld, _ s: PhoneStatus) {
+        phones[d] = s
+        watchPhone(d, s)
     }
 
     func refreshPhone(_ d: Handheld) async {
-        if let s = try? await call("phone", ["device": d.rawValue], as: PhoneStatus.self) { phones[d] = s }
+        if let s = try? await call("phone", ["device": d.rawValue], as: PhoneStatus.self) { show(d, s) }
     }
 
     func phonePassword(_ id: String) {
@@ -130,7 +143,7 @@ struct PhoneView: View {
             LabeledContent {
                 HStack {
                     Button("No") { model.phone(device, "phone-discard", ["id": lock.id]) }
-                    Button("Yes") { model.phone(device, "phone-confirm", ["id": lock.id]) }
+                    Button("Yes") { model.phoneInstalled(device, lock) }
                 }
             } label: {
                 Text("Did you install this lock?")
@@ -319,9 +332,13 @@ struct NewPhoneLockSheet: View {
 
     private func make() {
         making = true
+        model.lockScene = LockScene(kind: .locking, title: "Making the Lock…", inSheet: true)
         let mine = extras.filter { picked.contains($0.id) }
         model.run {
-            defer { making = false }
+            defer {
+                making = false
+                model.lockScene = nil
+            }
             model.phones[device] = try await model.call("phone-make", ["device": device.rawValue,
                                                               "apps": model.phones[device]?.apps.map(\.key).filter(picked.contains) ?? [],
                                                               "sites": mine.filter(\.site).map(\.id).joined(separator: " "),
@@ -344,8 +361,7 @@ struct InstallPhoneLockSheet: View {
         let lock = model.phones[device]?.first("waiting")
         let link = model.phones[device]?.link
         SheetForm(title: "Install It on the \(device.name)", primary: "It's Installed", primaryDisabled: lock == nil, action: {
-            if let lock { model.phone(device, "phone-confirm", ["id": lock.id]) }
-            dismiss()
+            if let lock { model.phoneInstalled(device, lock) } else { dismiss() }
         }) {
             Section {
                 if let link, let qr = Self.qr(link.url) {

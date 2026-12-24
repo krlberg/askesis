@@ -72,7 +72,8 @@ def main():
         # ---- a date
         mac.lock(ids["date"], 25, method="drand")
         end = row("date")["until"]
-        ok(row("date")["method"] == "drand" and "puzzle" not in json.loads(state.read_text())["locks"][row("date")["lock"]]["seal"], "sealed by date only")
+        seal = json.loads(state.read_text())["locks"][row("date")["lock"]]["seal"]
+        ok(row("date")["method"] == "both" and seal["capsule"] and seal["puzzle"], "sealed by date, always with a backup puzzle")
         guard.kill()
         guard.wait()
         for f in mac.locks_dir().glob("*.json"):  # or the service would take the real date from it again

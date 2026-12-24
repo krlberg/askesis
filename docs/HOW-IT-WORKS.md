@@ -1,12 +1,13 @@
 # How it works
 
-## Three kinds of seal
+## Two kinds of seal
 
 | Seal | How it opens |
 |---|---|
-| **Date** | Timelock encryption with [drand](https://drand.love), a public randomness network run by independent organisations. The value that completes the key is only published at that time. |
-| **Puzzle** | An RSW time-lock puzzle: a long chain of squarings that can't be split between computers. It counts days of computing, not days on the calendar. |
-| **Both** (default) | The date, with the puzzle as a way in if drand ever disappears. The puzzle takes as long as the lock, or longer if you choose. |
+| **Date** (default) | Timelock encryption with [drand](https://drand.love), a public randomness network run by independent organisations. The value that completes the key is only published at that time. A puzzle as long as the lock always comes with it, as a way in if drand ever disappears. |
+| **Puzzle only** | An RSW time-lock puzzle: a long chain of squarings that can't be split between computers. It counts days of computing, not days on the calendar. No drand. |
+
+**The archive.** Every lock with a puzzle leaves a copy of it in `Askesis/Archive/Puzzles` in Documents, iCloud Drive and your backup folders, sorted into Passwords, Mac, iPhone and iPad. Open it from the box at the top of the window, or File, Open Archive. Askesis never removes anything there. A copy opens no sooner than the lock: it takes the same computing. A plain timer has no puzzle, and a lock held by another tool isn't copied. Older seals may have a date and no puzzle; they open as before.
 
 A puzzle starts only when you ask, and the Mac works on it in the background. Next to it is a timer: **Pause** keeps everything, **Stop** sets the timer back to zero but keeps the work, and **Reset** throws the work away.
 
@@ -36,9 +37,8 @@ A profile is a list of apps, websites and YouTube rules. Locking it can't be und
 | Seal | How it ends |
 |---|---|
 | None, just a timer | The service counts down and ends the lock. |
-| By date | The key that ends it is time-locked with drand, like a password. The service opens it on the date. |
-| By a puzzle | The key is inside a puzzle as long as the lock. It starts when you ask. |
-| By date, with puzzle backup | Either one. |
+| By date | The key that ends it is time-locked with drand, like a password. The service opens it on the date. A puzzle as long as the lock is a way in too, if drand is gone. |
+| By a puzzle only | The key is inside a puzzle as long as the lock. It starts when you ask. |
 
 - **One setup.** A small background service runs as root, because only root can block a site for every browser. macOS asks for your password; Askesis never sees it. You can remove the service in the same tab when no lock is on.
 - **Websites** are blocked in `/etc/hosts`, below every browser and extension. Your own lines in that file stay.

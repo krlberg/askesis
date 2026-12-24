@@ -17,6 +17,11 @@ struct OtherLock: Decodable, Identifiable {
 }
 
 enum SealWords {
+    /// "Until Friday, January 1 at 10:00." or "Puzzle locked: 3 days."
+    static func locked(until: Date?, puzzle: Double) -> String {
+        until.map { "Until \(Words.when($0, year: true))." } ?? line(method: "puzzle", until: nil, puzzle: puzzle)
+    }
+
     /// "Sealed until Fri, Jan 1 at 10:00. Backup puzzle: 3 days."
     static func line(method: String?, until: Date?, puzzle: Double?, progress: Double? = nil, solving: Bool = false) -> String {
         let work = puzzle.map { Words.length($0) }
@@ -27,7 +32,7 @@ enum SealWords {
         case "puzzle":
             let done = Int((progress ?? 0) * 100)
             if (progress ?? 0) >= 1 { return "Its puzzle is solved." }
-            return "Sealed by a puzzle" + (work.map { ": \($0) of computing" } ?? "") + (solving ? ", \(done)% done." : progress != nil ? ", paused at \(done)%." : ", not started.")
+            return "Puzzle locked" + (work.map { ": \($0)" } ?? "") + (solving ? ", \(done)% done." : progress != nil ? ", paused at \(done)%." : ".")
         default: return "Until \(end). A timer, no puzzle."
         }
     }

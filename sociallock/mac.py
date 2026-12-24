@@ -275,6 +275,8 @@ def lock(profile_id: str, seconds: float, until: Optional[float] = None, method:
         raise SocialLockError("Choose between 5 minutes and 90 days.")
     if method != "timer" and method not in macguard.METHODS:
         raise SocialLockError("Pick how to lock it: a timer, a date, a puzzle, or both.")
+    if method == "drand":  # a date always gets a puzzle as long as the lock, in case drand is ever gone
+        method = "both"
     length = end - now
     work = length if puzzle is None or method != "both" else float(puzzle)
     if not length - 60 <= work <= 5 * 366 * 86400:

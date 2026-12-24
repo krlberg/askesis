@@ -92,8 +92,8 @@ def main():
         for a in ("reddit", "x", "linkedin"):
             post("account", {"account": a, "login": "dummy_" + a})
         code, s = post("own-date", {"account": "reddit", "method": "drand", "days": 5})
-        ok(code == 200 and s["accounts"]["reddit"]["method"] == "drand" and s["vaults"]["own-reddit"]["puzzle_days"] is None
-           and not (TMP / "store/vaults/own-reddit/puzzle.json").exists(), f"date only: drand, no puzzle {s.get('error', '')}")
+        ok(code == 200 and s["accounts"]["reddit"]["method"] == "both" and (TMP / "store/vaults/own-reddit/key.tle").exists()
+           and (TMP / "store/vaults/own-reddit/puzzle.json").exists(), f"a date always comes with a backup puzzle {s.get('error', '')}")
         code, r = post("own-date", {"account": "x", "method": "both", "days": 20, "puzzle_days": 5})
         ok(code == 400 and "shortcut" in r["error"], "both: a backup puzzle shorter than the date is refused")
         code, s = post("own-date", {"account": "x", "method": "both", "days": 5, "puzzle_days": 12})
@@ -131,7 +131,7 @@ def main():
         ok(post("open", {"vault": "own-linkedin"})[0] == 200, "puzzle only: stays open after opening once")
         code, s = post("reseal", {"account": "linkedin", "method": "drand", "days": 4})
         li = s["accounts"]["linkedin"]
-        ok(code == 200 and li["method"] == "drand" and li["confirmed"] and not li["is_open"]
+        ok(code == 200 and li["method"] == "both" and li["confirmed"] and not li["is_open"]
            and (TMP / "store/vaults/own-linkedin.previous").exists(), "lock again with the same password: new date, old vault kept")
         ok(post("open", {"vault": "own-linkedin"})[0] == 400, "and it's locked again")
 

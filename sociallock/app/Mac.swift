@@ -72,14 +72,15 @@ extension AppModel {
 
     private func show(mac s: MacStatus) {
         mac = s
+        watchMac(s)
         macTrusted = Trust.accepted(s.root)
     }
 
     /// Locks a profile. Its open apps are asked to quit the normal way first, so they can save.
-    func lockMac(_ p: MacProfile, _ how: [String: Any]) {
-        mac("mac-lock", how.merging(["id": p.id]) { a, _ in a }) {
-            self.macLocking = nil
-            Epictetus.smile()
+    func lockMac(_ p: MacProfile, _ how: [String: Any], _ text: String) {
+        macLocking = nil
+        locking(p.name, text) {
+            self.show(mac: try await self.call("mac-lock", how.merging(["id": p.id]) { a, _ in a }, as: MacStatus.self))
             guard ProcessInfo.processInfo.environment["ASKESIS_GUARD_TEST_PORT"] == nil else { return }  // tests leave your real apps alone
             for app in (p.apps ?? []).flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:)) { app.terminate() }
         }
@@ -529,7 +530,6 @@ struct MacLockSheet: View {
     @State private var minutes = UserDefaults.standard.object(forKey: "macLockMinutes") as? Int ?? 60
     @State private var date = Date().addingTimeInterval(86400)
     @State var method = "timer"
-    @State private var morePuzzle = 0.0  // steps on top of the lock's own length
     @State private var asking = false
 
     private static let most = 90 * 1440
@@ -539,10 +539,6 @@ struct MacLockSheet: View {
     private var byDate: Bool { ends == "on" && method != "puzzle" }  // a puzzle has a length, not a date
     private var until: Date { byDate ? date : from.addingTimeInterval(Double(minutes) * 60) }
     private var length: Double { max(60, until.timeIntervalSinceNow) }
-
-    // The backup puzzle: as long as the lock until you make it longer, in steps that fit.
-    private var step: Double { length < 3600 ? 900 : length < 86400 ? 3600 : 86400 }
-    private func puzzle(_ more: Double) -> Double { more == 0 ? length : (floor(length / step) + more) * step }
 
     private var problem: String? {
         if !byDate, minutes < 5 { return "At least 5 minutes." }
@@ -561,25 +557,18 @@ struct MacLockSheet: View {
                     PencilLength(title: longer ? "Add" : "Lock For", minutes: $minutes, most: Self.most, first: true)
                 }
                 PencilPicker(title: "Seal", selection: $method.animation(.smooth(duration: 0.2)),
-                             options: [("timer", "None, Just a Timer"), ("drand", "By Date"), ("puzzle", "By a Puzzle"), ("both", "By Date, with Puzzle Backup")])
-                if method == "both" {
-                    PencilStepper(title: "Backup Puzzle", value: $morePuzzle, range: 0...60) { Words.length(puzzle($0)) }
-                }
+                             options: [("timer", "None, Just a Timer"), ("both", "By Date"), ("puzzle", "By a Puzzle Only")])
             } footer: {
                 if let problem { Text(problem).foregroundStyle(Ink.red) } else { Text(explanation) }
             }
         }
         .onAppear { if longer { minutes = 60; date = from.addingTimeInterval(86400) } }
-        .onChange(of: minutes) { _, _ in morePuzzle = 0 }
-        .onChange(of: date) { _, _ in morePuzzle = 0 }
-        .onChange(of: ends) { _, _ in morePuzzle = 0 }
         .confirmationDialog(method == "puzzle" ? "Lock with a puzzle of \(Words.length(length))?" : "Lock until \(Words.when(until))?", isPresented: $asking) {
             Button("Lock") {
                 var how: [String: Any] = ["method": method]
                 if byDate || longer { how["until"] = until.timeIntervalSince1970 } else { how["seconds"] = Double(minutes) * 60 }
-                if method == "both" { how["puzzle"] = puzzle(morePuzzle) }
                 if !byDate, !longer { UserDefaults.standard.set(minutes, forKey: "macLockMinutes") }  // offered again next time
-                model.lockMac(profile, how)
+                model.lockMac(profile, how, SealWords.locked(until: method == "puzzle" ? nil : until, puzzle: length))
             }
         } message: {
             Text("You can't end it early. Save your work first: blocked apps will close.")
@@ -588,9 +577,8 @@ struct MacLockSheet: View {
 
     private var explanation: String {
         switch method {
-        case "drand": return "The key is published on that date, not before. There's no backup way in if the date service ever stops."
-        case "puzzle": return "That much computing, once you start unlocking. Sleep doesn't count."
-        case "both": return "The key is published on that date, not before. The puzzle is a way in if the date service ever stops."
+        case "puzzle": return "That much computing, once you start unlocking. Sleep doesn't count. No date service."
+        case "both": return "The key is published on that date, not before. A puzzle as long as the lock is kept too, in case the date service ever stops."
         default: return "Counts down and ends by itself."
         }
     }

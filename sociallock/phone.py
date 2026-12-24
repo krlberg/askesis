@@ -247,8 +247,8 @@ def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False,
     capsule = core.tlock(password.encode(), rnd)
     if core.capsule_round(capsule) != rnd:
         raise SocialLockError("The way back in has the wrong date, so no lock was made.")
-    # The puzzle is only for the case that drand is gone: always longer than the lock, so never a shortcut.
-    puzzle = core.make_puzzle(password.encode(), max(2 * seconds, seconds + 3 * 86400) / 86400)
+    # The puzzle is only for the case that drand is gone. It takes as long as the lock, so it's never a shortcut.
+    puzzle = core.make_puzzle(password.encode(), (until - time.time()) / 86400)
     puzzle["how"] = puzzle["how"].replace("the vault's private key", "the removal password")
     rec.update(capsule=capsule.decode(), round=rnd, puzzle=puzzle,
                how=f"Removal password for the lock on the {name}. After the date: save \"capsule\" to a file and run  tle -d <file>")

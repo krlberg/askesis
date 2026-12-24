@@ -34,6 +34,7 @@ struct RootView: View {
         .navigationTitle("Askesis")
         .onPaper(folded: true)
         .frame(minWidth: 520, minHeight: 480)
+        .lockCurtain()
         .alert(model.errorTitle, isPresented: Binding(get: { model.showingError && !model.anySheetOpen },
                                                       set: { model.showingError = $0 })) {
             Button("OK") {}
@@ -82,15 +83,19 @@ struct TopBar: View {
         }
         .frame(height: 54)
         .overlay(alignment: .trailing) {
-            if passwords {
-                Menu {
-                    Button("Add Website…") { model.addingAccount = true }
-                    Button("Add Mailbox…") { model.addingMailbox = true }
-                } label: { MarkView(mark: .plus, size: 18) }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.bare).fixedSize()
-                .help("Add a website or a mailbox").accessibilityLabel("Add")
-                .padding(.trailing, 26)
+            HStack(spacing: 15) {
+                Button { model.openArchive() } label: { MarkView(mark: .archive, size: 19) }
+                    .buttonStyle(.bare).help("Open Archive: the puzzle of every lock so far, in the Finder").accessibilityLabel("Open Archive")
+                if passwords {
+                    Menu {
+                        Button("Add Website…") { model.addingAccount = true }
+                        Button("Add Mailbox…") { model.addingMailbox = true }
+                    } label: { MarkView(mark: .plus, size: 18) }
+                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.bare).fixedSize()
+                    .help("Add a website or a mailbox").accessibilityLabel("Add")
+                }
             }
+            .padding(.trailing, 26)
         }
     }
 
@@ -240,7 +245,8 @@ struct AccountRow: View {
         case .locked:
             if info?.method == "puzzle" {
                 let done = Int((info?.puzzleProgress ?? 0) * 100)
-                return info?.solving == true ? "Unlocking, \(done)% done" : "Sealed by a puzzle" + (info?.puzzleProgress == nil ? "" : ", paused at \(done)%")
+                let long = info?.puzzleDays.map { ": " + Words.length($0 * 86400) } ?? ""
+                return info?.solving == true ? "Unlocking, \(done)% done" : "Puzzle locked\(long)" + (info?.puzzleProgress == nil ? "" : ", paused at \(done)%")
             }
             return base
         case .todo: return base
@@ -635,6 +641,7 @@ struct SheetForm<Content: View>: View {
             .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 24)
         }
         .modifier(SheetSize())
+        .lockCurtain(sheet: true)
         .alert(model.errorTitle, isPresented: $model.showingError) { Button("OK") {} } message: { Text(model.errorText) }
     }
 }
@@ -868,7 +875,7 @@ struct ResealSheet: View {
         }
         .onAppear {
             let info = model.main.accounts[account]
-            choice.method = info?.method ?? "both"
+            choice.method = info?.method == "puzzle" ? "puzzle" : "both"  // a date always comes with a backup puzzle now
             choice.date = Date().addingTimeInterval(7 * 86400)
             if choice.method == "puzzle", let d = info?.puzzleDays { choice.puzzleDays = max(1, d.rounded()) }
         }

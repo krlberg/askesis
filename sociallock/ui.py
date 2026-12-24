@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 
-from . import clipboard, core, mac, others, phone, plain
+from . import archive, clipboard, core, mac, others, phone, plain
 from .core import SocialLockError, TooEarly, Vault
 
 
@@ -100,6 +100,8 @@ def make_own_vault(st: State, account: str, body: dict) -> Vault:
     method = body.get("method") or "both"
     if method not in core.METHODS:
         raise SocialLockError("Pick how to seal it: date, puzzle, or both.")
+    if method == "drand":  # a date always comes with a backup puzzle now
+        method = "both"
     puzzle_days = float(body["puzzle_days"]) if body.get("puzzle_days") not in (None, "") else None
     ts = time.time() + (puzzle_days or 0) * 86400 if method == "puzzle" else parse_until(body)
     own = get_vault(st, core.OWN_PREFIX + account)
@@ -239,7 +241,28 @@ def device_file() -> Path:
     return core.STORE / "device-key.json"
 
 
+# What makes a lock with a puzzle: afterwards the archive gets a copy of it.
+LOCKING = {"init", "relock", "own-date", "seal-saved", "reseal", "mac-lock", "phone-confirm"}
+
+
 def api(st: State, path: str, body: dict):
+    if path == "archive":  # the folder with every puzzle, for the Finder
+        keep_puzzles(st)
+        return {"path": str(archive.folder())}
+    out = answer(st, path, body)
+    if path in LOCKING:
+        keep_puzzles(st)
+    return out
+
+
+def keep_puzzles(st: State) -> None:
+    try:
+        archive.update(st.vault.path.parent, st.vault.accounts)
+    except Exception:
+        pass  # the lock is on and has its own copies; the archive catches up next time
+
+
+def answer(st: State, path: str, body: dict):
     vname = body.get("vault") or st.vault.name
     v = get_vault(st, vname)
     key = f"{vname}/{body.get('entry_id', '')}"

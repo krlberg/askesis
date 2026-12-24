@@ -57,9 +57,13 @@ final class LockFlow: ObservableObject, Identifiable {
     /// Makes the new password and keeps it the chosen way, before it's ever used, so it can't get lost.
     func makePassword() {
         working = true
+        if choice.seal || !canChooseSeal || relockWith != nil { model.lockScene = LockScene(kind: .locking, title: "Making the Lock…", text: "The new password goes straight into it.", inSheet: true) }
         let seal = choice.seal, choose = canChooseSeal, how = choice.body, key = account
         model.run {
-            defer { self.working = false }
+            defer {
+                self.working = false
+                if self.model.lockScene?.inSheet == true { self.model.lockScene = nil }
+            }
             try self.model.needProtection()
             // Make sure it's on the list (as a mailbox), with its address.
             var facts: [String: Any] = ["vault": self.factsVault, "account": key, "login": self.login]
@@ -131,6 +135,12 @@ final class LockFlow: ObservableObject, Identifiable {
             }
             self.model.clipUntil = nil
             self.entryId = nil
+            if ok && !self.plainMode {
+                let v = self.model.vault(self.vault), name = self.account == "tuta" ? "Tuta" : self.platform.label
+                self.model.lockFlow = nil
+                self.model.locked(name, SealWords.locked(until: v.method == "puzzle" ? nil : v.unlockDate, puzzle: (v.puzzleDays ?? 0) * 86400))
+                return
+            }
             self.go(ok ? .done : .failed)
             if ok { Epictetus.smile() }
         }
@@ -182,6 +192,7 @@ struct LockSheet: View {
             footer
         }
         .modifier(SheetSize())
+        .lockCurtain(sheet: true)
         .alert(model.errorTitle, isPresented: $model.showingError) { Button("OK") {} } message: { Text(model.errorText) }
         .confirmationDialog("Stop here?", isPresented: $askCancel) {
             Button("Stop and Keep the New Password", role: .destructive) { flow.cancel() }
@@ -265,12 +276,9 @@ struct LockSheet: View {
         }
     }
 
+    /// A saved password. A sealed one ends with the big lock instead.
     private var doneView: some View {
-        let v = flow.model.vault(flow.vault)
-        return Poster(title: flow.plainMode ? "\(name)'s Password Is Saved" : "\(name) Is Locked",
-                      text: flow.plainMode ? "Copy it from Askesis any time."
-                          : v.method == "puzzle" ? "It opens after about \(Int(v.puzzleDays ?? 0)) days of computing, once you start unlocking."
-                          : "Until \(Words.when(v.unlockDate)).") {
+        Poster(title: "\(name)'s Password Is Saved", text: "Copy it from Askesis any time.") {
             Portrait(size: 170)
         } actions: {}
     }

@@ -338,7 +338,7 @@ def build_app(dest: Path) -> Path:
 def cmd_install(v: Vault, args) -> None:
     dest = core.STORE
     src = Path(__file__).resolve().parent
-    files = ["__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "others.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py", "app/Crypt/main.swift"]
+    files = ["__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "others.py", "mac.py", "macguard.py", "archive.py", "cli.py", "ui.py", "appbuild.py", "app/Crypt/main.swift"]
     files += [str(p.relative_to(src)) for p in sorted((src / "app").glob("*.swift"))]
     files += [str(p.relative_to(src)) for p in sorted((src / "app" / "Logos").glob("*.png"))]
     for old in ("ui.html", "app/SocialLock.swift"):  # the old web-view window

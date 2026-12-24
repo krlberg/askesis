@@ -738,7 +738,7 @@ def consolidate() -> List[str]:
         except OSError:
             archive = []
         for d in archive:
-            facts = _facts(d) if d.is_dir() else None
+            facts = _facts(d) if d.is_dir() and d.name != "Puzzles" else None  # (Puzzles: see archive.py)
             if facts is None:
                 continue
             if facts in kept:
@@ -802,7 +802,7 @@ class Vault:
     def create(self, unlock_ts: Optional[float], puzzle_days: Optional[float] = None,
                accounts: Optional[Dict[str, dict]] = None, method: str = "both") -> dict:
         """Makes a fresh vault. `method`:
-          "drand"  opens at `unlock_ts` (drand time-lock only)
+          "drand"  the same as "both": a date never comes without a backup puzzle any more (older vaults may have none)
           "puzzle" opens after about `puzzle_days` of computing on this Mac (no date, no drand)
           "both"   opens at `unlock_ts`, with a puzzle of `puzzle_days` (as long as the lock, unless given) as a backup door if drand is gone
         `accounts` carries over names/logins on re-lock."""
@@ -812,6 +812,8 @@ class Vault:
             raise SocialLockError("A copy of this vault exists (Documents or iCloud). Restore it instead of making a new one.")
         if method not in METHODS:
             raise SocialLockError("Pick how to seal it: date, puzzle, or both.")
+        if method == "drand":  # a date always gets a puzzle as long as the lock, in case drand is ever gone
+            method = "both"
         now = time.time()
         if method == "puzzle":
             if not puzzle_days or puzzle_days <= 0:
