@@ -20,7 +20,6 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Optional
 
 from . import core, others
@@ -304,6 +303,8 @@ class _Link:
         self.lock_id, self.profile, self.token = lock_id, profile, secrets.token_urlsafe(16)
         self.expires, self.fetched = time.time() + LINK_SECONDS, False
         link, name = self, _device(device)["name"]
+
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # only here: it's slow to load, and the app opens sooner without it
 
         class Handler(BaseHTTPRequestHandler):
             timeout = 20

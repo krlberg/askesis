@@ -24,20 +24,9 @@ struct Paper: View {
             let twoRings = context.date.timeIntervalSince(PaperSession.start) >= 45 * 60
             warmth
                 .overlay(tabWash.opacity(folded ? 1 : 0.35))
-                .overlay(Ink.tooth.resizable(resizingMode: .tile))
-                .overlay {
-                    if folded {
-                        StaticPaperDetails(twoRings: twoRings, drafting: draftingMode).equatable()
-                        if let p = lockProgress {
-                            Canvas { c, s in lockMargin(c, s, progress: p) }
-                        }
-                    }
-                    Canvas { c, s in
-                        let far = hypot(s.width, s.height) / 2
-                        c.fill(Path(CGRect(origin: .zero, size: s)), with: .radialGradient(Gradient(stops: [.init(color: .clear, location: 0.55), .init(color: Ink.dark.opacity(0.045), location: 1)]),
-                                                                                          center: CGPoint(x: s.width * 0.46, y: s.height * 0.42), startRadius: 0, endRadius: far))
-                        fibres(c, s)
-                    }
+                .overlay { Sheet(folded: folded, twoRings: twoRings, drafting: draftingMode).equatable() }
+                .overlay(alignment: .trailing) {
+                    if folded, let p = lockProgress { Canvas { c, s in lockMargin(c, s, progress: p) }.frame(width: 12) }
                 }
                 .overlay {
                     if folded && !still { PaperLight() }
@@ -82,17 +71,6 @@ struct Paper: View {
             diamond.closeSubpath()
             c.fill(diamond, with: .color(Color(hex: 0xC8963E, opacity: 0.75)))
         }
-    }
-
-    private func fibres(_ c: GraphicsContext, _ s: CGSize) {
-        var dice = Dice(11), all = Path()
-        for _ in 0..<70 {
-            let p = CGPoint(x: dice.next() * 1400, y: dice.next() * 1100), a = dice.next() * 6.3, l = 4 + dice.next() * 9, bend = dice.around(4)
-            guard p.x < s.width, p.y < s.height else { continue }  // they stay where they are when the window grows
-            all.move(to: p)
-            all.addQuadCurve(to: CGPoint(x: p.x + cos(a) * l, y: p.y + sin(a) * l), control: CGPoint(x: p.x + cos(a) * l / 2 + bend, y: p.y + sin(a) * l / 2 - bend))
-        }
-        c.stroke(all, with: .color(Ink.dark.opacity(0.1)), lineWidth: 0.6)
     }
 }
 
@@ -156,20 +134,39 @@ private struct DoodleHotspots: View {
     }
 }
 
-/// Static folded-paper artwork cached independently of tab/progress changes so nothing is re-stroked unnecessarily.
-private struct StaticPaperDetails: View, Equatable {
+/// Everything on the paper that stays put, in one drawing: each one more would take as much memory as the whole window.
+private struct Sheet: View, Equatable {
+    let folded: Bool
     let twoRings: Bool
     let drafting: Bool
 
     var body: some View {
         Canvas { c, s in
-            if drafting { draftingGrid(c, s) }
-            watercolourAndCoffee(c, s)
-            creases(c, s)
-            wornEdges(c, s)
-            binderHoles(c, s)
-            marginDoodles(c, s)
+            c.fill(Path(CGRect(origin: .zero, size: s)), with: .tiledImage(Ink.tooth, scale: 0.5))  // here, so it's tiled once: macOS keeps every copy
+            if folded {
+                if drafting { draftingGrid(c, s) }
+                watercolourAndCoffee(c, s)
+                creases(c, s)
+                wornEdges(c, s)
+                binderHoles(c, s)
+                marginDoodles(c, s)
+            }
+            let far = hypot(s.width, s.height) / 2
+            c.fill(Path(CGRect(origin: .zero, size: s)), with: .radialGradient(Gradient(stops: [.init(color: .clear, location: 0.55), .init(color: Ink.dark.opacity(0.045), location: 1)]),
+                                                                              center: CGPoint(x: s.width * 0.46, y: s.height * 0.42), startRadius: 0, endRadius: far))
+            fibres(c, s)
         }
+    }
+
+    private func fibres(_ c: GraphicsContext, _ s: CGSize) {
+        var dice = Dice(11), all = Path()
+        for _ in 0..<70 {
+            let p = CGPoint(x: dice.next() * 1400, y: dice.next() * 1100), a = dice.next() * 6.3, l = 4 + dice.next() * 9, bend = dice.around(4)
+            guard p.x < s.width, p.y < s.height else { continue }  // they stay where they are when the window grows
+            all.move(to: p)
+            all.addQuadCurve(to: CGPoint(x: p.x + cos(a) * l, y: p.y + sin(a) * l), control: CGPoint(x: p.x + cos(a) * l / 2 + bend, y: p.y + sin(a) * l / 2 - bend))
+        }
+        c.stroke(all, with: .color(Ink.dark.opacity(0.1)), lineWidth: 0.6)
     }
 
     /// Hidden ⇧⌘E drafting/blueprint sheet overlay.

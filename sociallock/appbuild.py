@@ -18,7 +18,7 @@ def _run(cmd) -> None:
 
 def compile_app(src: Path, out: Path) -> None:
     sources = sorted(p for p in src.glob("*.swift") if p.name != "make_icon.swift")
-    _run(["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-target", TARGET, *sources, "-o", out])
+    _run(["swiftc", "-O", "-whole-module-optimization", "-swift-version", "5", "-parse-as-library", "-target", TARGET, *sources, "-o", out])
     _run(["strip", "-x", out])  # names only a debugger needs: half the size
 
 
@@ -68,7 +68,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         plist = {
             "CFBundleName": name, "CFBundleDisplayName": name,
             "CFBundleIdentifier": bundle_id, "CFBundleExecutable": "SocialLock",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.11", "CFBundleVersion": "17",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.12", "CFBundleVersion": "18",
             "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHumanReadableCopyright": "Askesis: training attention by holding back.",
