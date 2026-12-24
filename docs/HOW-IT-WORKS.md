@@ -46,7 +46,7 @@ A profile is a list of apps, websites and YouTube rules. Locking it can't be und
 - **YouTube: Learning Only** sends YouTube through a filter on your own Mac. It plays videos that YouTube itself labels *Education* or *Science & Technology*, plus channels you allow, and hides the home feed and Shorts. "Music" closes music videos on YouTube too, by YouTube's label and by the title.
 - **Adult Sites** puts a filter between every browser and the internet. The background service points this Mac's automatic proxy setting at a small proxy on your own Mac, which learns the name of a site before anything is encrypted or sent into a VPN. It asks Cloudflare's family service about the name (AdGuard's, if a network blocks that one), refuses adult sites, and sends Google, Bing and DuckDuckGo to their safe versions. It opens nothing that's encrypted, stores nothing, and needs no certificate.
   - **New browsers** are covered without being on a list. The service recognises a Chrome or Firefox engine inside an app, and looks every two seconds where it's connected. If that's anything but the filter, it cuts the connection. The third time within three minutes, it closes the browser.
-  - **VPN apps** carry the filter's traffic like any other. **A proxy** in System Settings is used by the filter, so everything still goes through it. A VPN or proxy *inside* a browser counts as going around.
+  - **VPN apps** carry the filter's traffic like any other. **A proxy** in System Settings is used by the filter, so everything still goes through it. If it wants a login, your browser asks you for it and the filter passes it on, without keeping it. A VPN or proxy *inside* a browser counts as going around.
   - When the lock ends, your network settings are put back.
 - **The certificate.** To read YouTube's labels the filter needs a certificate that your Mac trusts. It is made on your Mac, works only for `youtube.com` and `youtube-nocookie.com`, and the key that signed it is thrown away. The filter runs without any rights, and nothing it sees is stored or sent anywhere.
 
@@ -59,7 +59,7 @@ What it can't do:
 - The web filter only knows names of sites. It can't see what's on a page, so pictures on Brave Search or Yandex aren't filtered, and a site that shows other sites works until it's on the list.
 - A browser that goes around the filter can load something in the seconds before it's cut off. Safari, and browsers built on it, follow this Mac's proxy setting but aren't watched.
 - If neither family service can be reached, sites stay closed. That includes some Wi-Fi login pages.
-- A proxy that asks for a password, or that is set with its own configuration file, can't be used together with the web filter.
+- A proxy that is set with its own configuration file, or that wants a Windows (NTLM) sign-in, can't be used together with the web filter.
 
 ## The iPhone and iPad tabs
 

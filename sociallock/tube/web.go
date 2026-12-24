@@ -1,7 +1,8 @@
 // The web filter: a proxy on this Mac that every browser has to go through while a lock asks for it.
 //
 // A browser tells a proxy the name of the site before anything is encrypted, and before a VPN carries it away. So the
-// name can be checked here whatever VPN is on. If you use a proxy of your own, everything goes on to it from here.
+// name can be checked here whatever VPN is on. If you use a proxy of your own, everything goes on to it from here. If
+// that one wants a login, your browser asks you for it, and it's passed on; it's never written down.
 // The check itself: Cloudflare's family service (or AdGuard's, if that can't be reached), which refuses adult sites and points search engines at their safe
 // version. Nothing is stored or logged, and nothing encrypted is opened.
 //
@@ -59,6 +60,20 @@ var relays = strings.Fields(`croxyproxy.com croxyproxy.net croxyproxy.rocks crox
 
 var errBlocked, errUnchecked = errors.New("blocked"), errors.New("couldn't be checked")
 
+// needsLogin means your own proxy wants to know who you are. ask is how it put the question.
+type needsLogin struct{ ask []string }
+
+func (needsLogin) Error() string { return "your proxy wants a login" }
+
+// The answer your browser gave to that question, for as long as one request takes.
+type loginKey struct{}
+
+func withLogin(req *http.Request) context.Context {
+	return context.WithValue(req.Context(), loginKey{}, req.Header.Get("Proxy-Authorization"))
+}
+
+func login(ctx context.Context) string { s, _ := ctx.Value(loginKey{}).(string); return s }
+
 type verdict struct {
 	err   error
 	addrs []string // where to go instead of asking again: only for a safe search
@@ -92,6 +107,13 @@ func newWeb() *web {
 				stop()
 				if err == nil {
 					return c, nil
+				}
+				if errors.As(err, &needsLogin{}) { // a lookup is harmless: it may go around your proxy if the network lets it
+					d := net.Dialer{Timeout: 1500 * time.Millisecond}
+					if c, e := d.DialContext(ctx, network, a); e == nil {
+						return c, nil
+					}
+					return nil, err
 				}
 			}
 			return nil, err
@@ -174,6 +196,9 @@ func (w *web) check(ctx context.Context, host string) verdict {
 			break
 		}
 	}
+	if errors.As(v.err, &needsLogin{}) {
+		return v // not something to remember
+	}
 	w.mu.Lock()
 	if len(w.known) > 20000 {
 		w.known = map[string]verdict{}
@@ -192,6 +217,9 @@ func (w *web) ask(ctx context.Context, service, host string) verdict {
 		}
 		req.Header.Set("Accept", "application/dns-json")
 		res, err := w.lookup.Do(req)
+		if n := (needsLogin{}); errors.As(err, &n) {
+			return verdict{err: n}
+		}
 		if err != nil {
 			w.lookup.CloseIdleConnections()
 			continue
@@ -249,9 +277,9 @@ func (w *web) out(ctx context.Context, addr string) (net.Conn, error) {
 	}
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	if up.Scheme == "socks5" {
-		err = socks5(c, addr)
+		err = socks5(c, addr, login(ctx))
 	} else {
-		err = httpConnect(c, addr)
+		err = httpConnect(c, addr, login(ctx))
 	}
 	if err != nil {
 		c.Close()
@@ -261,8 +289,11 @@ func (w *web) out(ctx context.Context, addr string) (net.Conn, error) {
 	return c, nil
 }
 
-func httpConnect(c net.Conn, addr string) error {
-	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", addr, addr); err != nil {
+func httpConnect(c net.Conn, addr, login string) error {
+	if login != "" {
+		login = "Proxy-Authorization: " + login + "\r\n"
+	}
+	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", addr, addr, login); err != nil {
 		return err
 	}
 	var head []byte
@@ -274,13 +305,33 @@ func httpConnect(c net.Conn, addr string) error {
 			return errors.New("your proxy's answer is too long")
 		}
 	}
-	if f := strings.Fields(string(head)); len(f) < 2 || !strings.HasPrefix(f[0], "HTTP/") || f[1] != "200" {
+	f := strings.Fields(string(head))
+	if len(f) < 2 || !strings.HasPrefix(f[0], "HTTP/") || f[1] != "200" && f[1] != "407" {
 		return errors.New("your proxy refused")
+	}
+	if f[1] == "407" {
+		var n needsLogin
+		for _, ln := range strings.Split(string(head), "\r\n") {
+			if k, v, _ := strings.Cut(ln, ":"); strings.EqualFold(k, "Proxy-Authenticate") {
+				n.ask = append(n.ask, strings.TrimSpace(v))
+			}
+		}
+		if len(n.ask) == 0 {
+			return errors.New("your proxy refused")
+		}
+		return n
 	}
 	return nil
 }
 
-func socks5(c net.Conn, addr string) error {
+// basic reads the name and password out of a browser's answer: a SOCKS proxy wants them apart.
+func basic(login string) (name, password string, ok bool) {
+	r := http.Request{Header: http.Header{"Authorization": {login}}}
+	name, password, ok = r.BasicAuth()
+	return name, password, ok && name != "" && len(name) < 256 && len(password) < 256
+}
+
+func socks5(c net.Conn, addr, login string) error {
 	host, p, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
@@ -290,12 +341,29 @@ func socks5(c net.Conn, addr string) error {
 		return errors.New("not an address")
 	}
 	b := []byte{5, 1, 0}
+	name, password, known := basic(login)
+	if known {
+		b = []byte{5, 2, 0, 2}
+	}
 	if _, err = c.Write(b); err != nil {
 		return err
 	}
 	r := make([]byte, 4)
-	if _, err = io.ReadFull(c, r[:2]); err != nil || r[0] != 5 || r[1] != 0 {
+	if _, err = io.ReadFull(c, r[:2]); err != nil || r[0] != 5 {
 		return errors.New("your proxy refused")
+	}
+	who := needsLogin{[]string{`Basic realm="Your proxy", charset="UTF-8"`}} // a browser can't be asked by a SOCKS proxy itself
+	if r[1] == 2 && known {
+		b = append([]byte{1, byte(len(name))}, name...)
+		b = append(append(b, byte(len(password))), password...)
+		if _, err = c.Write(b); err != nil {
+			return err
+		}
+		if _, err = io.ReadFull(c, r[:2]); err != nil || r[1] != 0 {
+			return who
+		}
+	} else if r[1] != 0 {
+		return who
 	}
 	b = []byte{5, 1, 0}
 	if ip, e := netip.ParseAddr(host); e != nil {
@@ -372,6 +440,10 @@ const pac = `function FindProxyForURL(url, host) {
 
 func refuse(rw http.ResponseWriter, err error) {
 	code, why := http.StatusBadGateway, "This website can't be reached right now."
+	if n := (needsLogin{}); errors.As(err, &n) {
+		rw.Header()["Proxy-Authenticate"] = n.ask
+		code, why = http.StatusProxyAuthRequired, "Your proxy wants a username and password."
+	}
 	if errors.Is(err, errBlocked) {
 		code, why = http.StatusForbidden, "This website is blocked right now."
 	} else if errors.Is(err, errUnchecked) {
@@ -384,7 +456,8 @@ func refuse(rw http.ResponseWriter, err error) {
 }
 
 func (w *web) plain(rw http.ResponseWriter, req *http.Request) {
-	t := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) { return w.dial(ctx, addr) },
+	who := withLogin(req)
+	t := &http.Transport{DialContext: func(_ context.Context, _, addr string) (net.Conn, error) { return w.dial(who, addr) },
 		DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 2 * time.Minute}
 	out := req.Clone(req.Context())
 	out.RequestURI, out.Host = "", req.URL.Host // the site that was checked, whatever the request claims
@@ -425,7 +498,7 @@ func (w *web) plain(rw http.ResponseWriter, req *http.Request) {
 }
 
 func (w *web) tunnel(rw http.ResponseWriter, req *http.Request) {
-	ctx, stop := context.WithTimeout(req.Context(), 25*time.Second)
+	ctx, stop := context.WithTimeout(withLogin(req), 25*time.Second)
 	site, err := w.dial(ctx, req.Host)
 	stop()
 	if err != nil {
@@ -450,7 +523,7 @@ func (w *web) tunnel(rw http.ResponseWriter, req *http.Request) {
 	// The site's name is in the first message too. If it's another one than the browser asked for, that one has to be fine too.
 	first, name := peekName(rest)
 	if name = cleanHost(name); name != "" && name != cleanHost(hostOnly(req.Host)) {
-		ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, stop := context.WithTimeout(context.WithoutCancel(withLogin(req)), 15*time.Second)
 		v := w.check(ctx, name)
 		stop()
 		if v.err != nil {
