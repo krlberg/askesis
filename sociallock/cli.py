@@ -275,7 +275,7 @@ def cmd_relock(v: Vault, args) -> None:
 
 
 def cmd_phone_solve(v: Vault, args) -> None:
-    """Backup for an iPhone lock that didn't end and drand is gone: solves its puzzle. Resumable."""
+    """Backup for an iPhone or iPad lock that didn't end and drand is gone: solves its puzzle. Resumable."""
     from . import phone
     say("Solving (Ctrl+C pauses; run again to resume)...")
     try:
@@ -332,7 +332,7 @@ def build_app(dest: Path) -> Path:
 def cmd_install(v: Vault, args) -> None:
     dest = core.STORE
     src = Path(__file__).resolve().parent
-    files = ["__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py", "app/Crypt/main.swift"]
+    files = ["__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "others.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py", "app/Crypt/main.swift"]
     files += [str(p.relative_to(src)) for p in sorted((src / "app").glob("*.swift"))]
     files += [str(p.relative_to(src)) for p in sorted((src / "app" / "Logos").glob("*.png"))]
     for old in ("ui.html", "app/SocialLock.swift"):  # the old web-view window

@@ -2,7 +2,7 @@
 //
 // The window is SwiftUI. Every real action (sealing, the clipboard, opening on
 // the date) goes through a private pipe to `social-lock bridge`, the Python engine. Nothing listens
-// on the network, except while an iPhone is picking up a lock (at most 10 minutes, see phone.py). What the Mac tab
+// on the network, except while an iPhone or iPad is picking up a lock (at most 10 minutes, see phone.py). What the Mac tab
 // locks is blocked by a separate background service (macguard.py).
 //
 // Build: see appbuild.py (swiftc, no Xcode project, no downloads).

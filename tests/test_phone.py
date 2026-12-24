@@ -63,7 +63,7 @@ def main():
        and refused(phone.clean_apps, [{"id": "com.apple.Preferences", "name": "Settings"}]), "nonsense and the Settings app are refused")
     tl = core.tlock
     core.tlock = lambda *a, **k: (_ for _ in ()).throw(core.SocialLockError("could not reach drand"))
-    ok("drand" in refused(phone.make, ["x"], "", 900) and not phone.records() and phone._link is None, "drand unreachable: no lock is made")
+    ok("drand" in refused(phone.make, ["x"], "", 900) and not phone.records() and not phone._links, "drand unreachable: no lock is made")
     core.tlock = tl
 
     before = time.time()
@@ -121,6 +121,26 @@ def main():
     (TMP / "docs/Askesis/iPhone/broken.json").write_text("{")
     (TMP / "docs/Askesis/iPhone/odd.json").write_text(json.dumps({"id": "../x", "until": 1, "capsule": "x", "label": "x"}))
     ok(len(phone.status()["locks"]) == 1, "damaged files are skipped")
+    # The iPad: the same, with its own setup, locks and link.
+    ok("Set up the iPad" in refused(phone.make, ["x"], "", 900, device="ipad") and refused(phone.make, ["x"], "", 900, device="toaster"), "the iPad has its own setup")
+    phone.set_ready(True, "ipad")
+    a = phone.make(["x"], "", 1200)
+    b = phone.make(["instagram"], "", 1500, device="ipad")
+    ok([x["label"] for x in b["locks"]] == ["Instagram"] and phone.status()["locks"][0]["label"] == "X", "each has its own list")
+    ok(a["link"]["url"] != b["link"]["url"] and phone.status()["link"] and phone.status("ipad")["link"], "and its own link, at the same time")
+    page = get(local(b["link"]["url"]))[2]
+    ok(b"Lock this iPad" in page and b"iPhone" not in page, "the iPad's page is about the iPad")
+    prof = plistlib.loads(get(local(b["link"]["url"]) + "Askesis.mobileconfig")[2])
+    ok(prof["PayloadIdentifier"].startswith("local.askesis.ipad."), "and so is its profile")
+    ident = b["locks"][0]["id"]
+    ok(all((d / f"{ident}.json").exists() for d in (TMP / "store/ipad-locks", TMP / "docs/Askesis/iPad", TMP / "cloud/Askesis/iPad")), "its way back in is saved in all three places")
+    t0 = time.time()
+    s = phone.confirm(ident)
+    ok(s["locks"][0]["state"] == "on" and t0 - 1 <= s["locks"][0]["since"] <= time.time() and s["locks"][0]["puzzle"] >= 1 and s["link"] is None, "installed on the iPad: since when, and its puzzle")
+    ok(phone.status()["locks"][0]["state"] == "waiting" and phone.status()["link"], "the iPhone's lock still waits, its link is untouched")
+    ok("An iPad lock is already on" in refused(phone.make, ["x"], "", 900, device="ipad"), "no second lock on the iPad")
+    phone.stop_link()
+    ok(not phone._links, "quitting closes every link")
     print(f"\nALL {n} PHONE CHECKS PASSED")
 
 

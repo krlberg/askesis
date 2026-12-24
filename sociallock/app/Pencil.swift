@@ -366,7 +366,7 @@ struct PencilLabel: LabelStyle {
 }
 
 struct Portrait: View {
-    enum Item: String { case phone = "Phone", laptop = "Laptop" }
+    enum Item: String { case phone = "Phone", tablet = "Tablet", laptop = "Laptop" }
     var size: CGFloat  // his height, hat included
     var asleep = false
     var holding: Item?
@@ -384,7 +384,7 @@ struct Portrait: View {
         Group {
             if let i = Epictetus.page(page, height: size) {
                 Image(nsImage: i).resizable()
-                    .overlay(alignment: .top) {  // the laptop hangs a little below him
+                    .overlay(alignment: .top) {  // the laptop and the tablet hang a little below him
                         if let h = holding.flatMap({ Epictetus.page($0.rawValue + ($0 == .laptop && tap ? "-typing" : ""), height: size) }) { Image(nsImage: h).resizable().aspectRatio(h.size, contentMode: .fill) }
                     }
             } else {

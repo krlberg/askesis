@@ -35,11 +35,12 @@ struct MacProfile: Codable, Identifiable, Hashable {
 
 struct MacStatus: Decodable {
     struct Item: Decodable, Identifiable { var key: String; var label: String; var id: String { key } }
-    struct Other: Decodable, Identifiable { var id: String; var name: String; var until: Double }  // locks whose profile is gone
+    struct Other: Decodable, Identifiable { var id: String; var name: String; var until: Double; var method: String?; var puzzle: Double?; var progress: Double?; var solving: Bool? }  // locks whose profile is gone
     var service: Bool
     var outdated: Bool
     var profiles: [MacProfile]
     var others: [Other]
+    var guards: [OtherLock]
     var items: [Item]
     var install: [String]
     var remove: [String]
@@ -186,11 +187,23 @@ struct MacView: View {
                     }
                 }
                 if !s.service || s.outdated { setup(s) } else if !model.macTrusted, s.profiles.contains(where: \.filters) { trust }
-                Section("Profiles") {
-                    ForEach(s.profiles) { row($0, s) }
-                    ForEach(s.others) { o in
-                        LabeledContent(o.name) { MacCountdown(end: Date(timeIntervalSince1970: o.until), sealed: false) }
+                if s.anyLock || !s.guards.isEmpty {
+                    Section("Locked Now") {
+                        ForEach(s.profiles.filter { $0.until != nil }) { row($0, s) }
+                        ForEach(s.others) { o in
+                            let end = Date(timeIntervalSince1970: o.until)
+                            LabeledContent {
+                                MacCountdown(end: end, sealed: (o.method ?? "timer") != "timer")
+                            } label: {
+                                Text(o.name)
+                                Text(SealWords.line(method: o.method, until: end, puzzle: o.puzzle, progress: o.progress, solving: o.solving == true))
+                            }
+                        }
+                        ForEach(s.guards) { OtherLockRow(lock: $0) }
                     }
+                }
+                Section("Profiles") {
+                    ForEach(s.profiles.filter { $0.until == nil }) { row($0, s) }
                     Button("New Profile…") { model.macEditing = MacProfile() }
                 }
                 if s.service && !s.outdated && !s.anyLock {
@@ -272,7 +285,8 @@ struct MacView: View {
             }
         } label: {
             Text(p.name)
-            Text(p.solving == true ? "Unlocking, \(Int((p.progress ?? 0) * 100))% done" : p.method == "puzzle" ? "Sealed by a puzzle" : p.summary ?? "")
+            Text(p.summary ?? "")
+            if p.until != nil { Text(SealWords.line(method: p.method, until: p.end, puzzle: p.puzzle, progress: p.progress, solving: p.solving == true)) }
         }
         .contextMenu { items(p) }
     }

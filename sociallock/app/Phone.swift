@@ -1,19 +1,27 @@
-// Askesis: the iPhone tab. Makes a lock (a configuration profile), hands it to the iPhone with a QR code, and shows
-// what's locked until when. The iPhone enforces it and removes it by itself.
+// Askesis: the iPhone and iPad tabs. They make a lock (a configuration profile), hand it over with a QR code, and show
+// what's locked until when. The device enforces it and removes it by itself.
 
 import CoreImage.CIFilterBuiltins
 import SwiftUI
+
+enum Handheld: String, Identifiable {
+    case iphone, ipad
+    var id: String { rawValue }
+    var name: String { self == .ipad ? "iPad" : "iPhone" }
+}
 
 struct PhoneStatus: Decodable {
     struct App: Decodable, Identifiable { var key: String; var label: String; var id: String { key } }
     struct Lock: Decodable, Identifiable {
         var id: String; var label: String; var until: Double; var state: String
+        var since: Double?; var puzzle: Double?; var no_new_apps: Bool?
         var end: Date { Date(timeIntervalSince1970: until) }
     }
     struct Link: Decodable { var id: String; var url: String; var expires: Double; var fetched: Bool }
     var ready: Bool
     var link: Link?
     var locks: [Lock]
+    var others: [OtherLock]
     var apps: [App]
     func first(_ state: String) -> Lock? { locks.first { $0.state == state } }
 }
@@ -21,12 +29,12 @@ struct PhoneStatus: Decodable {
 private struct PhonePassword: Decodable { var password: String }
 
 extension AppModel {
-    func phone(_ path: String, _ body: [String: Any] = [:]) {
-        run { self.phone = try await self.call(path, body, as: PhoneStatus.self) }
+    func phone(_ d: Handheld, _ path: String, _ body: [String: Any] = [:]) {
+        run { self.phones[d] = try await self.call(path, body.merging(["device": d.rawValue]) { a, _ in a }, as: PhoneStatus.self) }
     }
 
-    func refreshPhone() async {
-        if let s = try? await call("phone", as: PhoneStatus.self) { phone = s }
+    func refreshPhone(_ d: Handheld) async {
+        if let s = try? await call("phone", ["device": d.rawValue], as: PhoneStatus.self) { phones[d] = s }
     }
 
     func phonePassword(_ id: String) {
@@ -35,28 +43,40 @@ extension AppModel {
 }
 
 struct PhoneView: View {
+    let device: Handheld
     @EnvironmentObject var model: AppModel
     @State private var showingSteps = false
 
     var body: some View {
         Form {
-            if let s = model.phone {
-                Section { TabHeader(title: "iPhone", text: "Lock apps and websites until a time you choose.", holding: .phone) }
+            if let s = model.phones[device] {
+                Section {
+                    TabHeader(title: device.name, text: s.first("on") == nil ? "Lock apps and websites until a time you choose." : "", holding: device == .ipad ? .tablet : .phone) {
+                        if let lock = s.first("on"), let since = lock.since {
+                            TimeWithout(profile: MacProfile(name: "\(device.name) Lock", since: since, until: lock.until, method: "both"), size: 150)
+                        }
+                    }
+                }
+                if s.first("on") != nil || !s.others.isEmpty {
+                    Section("Locked Now") {
+                        if let lock = s.first("on") { active(lock) }
+                        ForEach(s.others) { OtherLockRow(lock: $0) }
+                    }
+                }
                 if !s.ready {
                     setup
                 } else {
-                    if let lock = s.first("on") { active(lock) }
-                    if let lock = s.first("waiting"), !model.phoneInstalling { unanswered(lock) }
+                    if let lock = s.first("waiting"), model.phoneInstalling != device { unanswered(lock) }
                     if s.first("on") == nil && s.first("waiting") == nil {
                         Section {
-                            Button("New iPhone Lock…") { model.phoneMaking = true }
+                            Button("New \(device.name) Lock…") { model.phoneMaking = device }
                         } footer: {
                             Text(s.first("ended") == nil ? "Start with a 15-minute test." : "")
                         }
                     }
                     ended(s.locks.filter { $0.state == "ended" })
                     Section {
-                        LabeledContent("iPhone") {
+                        LabeledContent(device.name) {
                             Button("Setup Steps…") { showingSteps = true }.controlSize(.small)
                         }
                     }
@@ -67,18 +87,18 @@ struct PhoneView: View {
         }
         .task {
             while !Task.isCancelled {
-                await model.refreshPhone()
+                await model.refreshPhone(device)
                 try? await Task.sleep(for: .seconds(10))
             }
         }
-        .sheet(isPresented: $showingSteps) { PhoneSetupSheet().environmentObject(model) }
-        .sheet(isPresented: $model.phoneMaking) { NewPhoneLockSheet().environmentObject(model) }
-        .sheet(isPresented: $model.phoneInstalling) { InstallPhoneLockSheet().environmentObject(model) }
+        .sheet(isPresented: $showingSteps) { PhoneSetupSheet(device: device).environmentObject(model) }
+        .sheet(item: $model.phoneMaking) { NewPhoneLockSheet(device: $0).environmentObject(model) }
+        .sheet(item: $model.phoneInstalling) { InstallPhoneLockSheet(device: $0).environmentObject(model) }
         .alert("Removal Password", isPresented: Binding(get: { model.phonePasswordText != nil },
                                                         set: { if !$0 { model.phonePasswordText = nil } })) {
             Button("Done") {}
         } message: {
-            Text("\(model.phonePasswordText ?? "")\n\nOn the iPhone: Settings, General, VPN & Device Management, Askesis lock, Remove Profile.")
+            Text("\(model.phonePasswordText ?? "")\n\nOn the \(device.name): Settings, General, VPN & Device Management, Askesis lock, Remove Profile.")
         }
     }
 
@@ -87,22 +107,21 @@ struct PhoneView: View {
             LabeledContent {
                 Button("Show Steps…") { showingSteps = true }
             } label: {
-                Text("Set Up Your iPhone")
-                Text("Once. It erases the iPhone, so back it up first.")
+                Text("Set Up Your \(device.name)")
+                Text("Once. It erases the \(device.name), so back it up first.")
             }
         } footer: {
-            Text("Without this, iOS ignores app blocks.")
+            Text("You'll manage it like an organization does. Without this, it ignores app blocks.")
         }
     }
 
     private func active(_ lock: PhoneStatus.Lock) -> some View {
-        Section("Locked Now") {
-            LabeledContent {
-                Text("\(Words.left(lock.end.timeIntervalSince(model.now))) left").foregroundStyle(Ink.soft).monospacedDigit()
-            } label: {
-                Text(lock.label)
-                Text("Until \(Words.when(lock.end))")
-            }
+        LabeledContent {
+            MacCountdown(end: lock.end, sealed: true)
+        } label: {
+            Text("Askesis Lock")
+            Text(lock.label + (lock.no_new_apps == true ? ". App Store hidden" : ""))
+            Text(SealWords.line(method: "both", until: lock.end, puzzle: lock.puzzle))
         }
     }
 
@@ -110,15 +129,15 @@ struct PhoneView: View {
         Section {
             LabeledContent {
                 HStack {
-                    Button("No") { model.phone("phone-discard", ["id": lock.id]) }
-                    Button("Yes") { model.phone("phone-confirm", ["id": lock.id]) }
+                    Button("No") { model.phone(device, "phone-discard", ["id": lock.id]) }
+                    Button("Yes") { model.phone(device, "phone-confirm", ["id": lock.id]) }
                 }
             } label: {
                 Text("Did you install this lock?")
                 Text(lock.label)
             }
         } footer: {
-            Text("Check on the iPhone: Settings, General, VPN & Device Management.")
+            Text("Check on the \(device.name): Settings, General, VPN & Device Management.")
         }
     }
 
@@ -158,10 +177,11 @@ struct Extra: Codable, Identifiable, Hashable {
         return Extra(id: host, name: host, site: true)
     }
 
-    static var saved: [Extra] {
-        get { UserDefaults.standard.data(forKey: "phoneExtras").flatMap { try? JSONDecoder().decode([Extra].self, from: $0) } ?? [] }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "phoneExtras") }
+    static func saved(_ d: Handheld) -> [Extra] {
+        UserDefaults.standard.data(forKey: key(d)).flatMap { try? JSONDecoder().decode([Extra].self, from: $0) } ?? []
     }
+    static func save(_ list: [Extra], _ d: Handheld) { UserDefaults.standard.set(try? JSONEncoder().encode(list), forKey: key(d)) }
+    private static func key(_ d: Handheld) -> String { d == .ipad ? "ipadExtras" : "phoneExtras" }
 }
 
 /// Apple's public App Store search. It only gets the name you typed, and only when you ask.
@@ -174,9 +194,17 @@ enum AppStore {
     }
     private struct Reply: Decodable { let results: [Found] }
 
-    static func find(_ name: String) async throws -> [Found] {
+    /// An iPad runs iPhone apps too, so there both kinds are looked up.
+    static func find(_ name: String, for d: Handheld = .iphone) async throws -> [Found] {
+        guard d == .ipad else { return try await find(name, "software") }
+        async let own = find(name, "iPadSoftware"), phone = find(name, "software")
+        var seen = Set<String>()
+        return Array(try await (own + phone).filter { seen.insert($0.bundleId).inserted }.prefix(5))
+    }
+
+    private static func find(_ name: String, _ kind: String) async throws -> [Found] {
         var u = URLComponents(string: "https://itunes.apple.com/search")!
-        u.queryItems = [.init(name: "term", value: name), .init(name: "entity", value: "software"), .init(name: "limit", value: "4"),
+        u.queryItems = [.init(name: "term", value: name), .init(name: "entity", value: kind), .init(name: "limit", value: "4"),
                         .init(name: "country", value: Locale.current.region?.identifier ?? "US")]
         let (data, _) = try await URLSession(configuration: .ephemeral).data(from: u.url!)
         return try JSONDecoder().decode(Reply.self, from: data).results
@@ -184,10 +212,11 @@ enum AppStore {
 }
 
 struct NewPhoneLockSheet: View {
+    let device: Handheld
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     @State private var picked: Set<String> = []
-    @State private var extras = Extra.saved
+    @State private var extras: [Extra] = []
     @State private var typed = ""
     @State private var found: [AppStore.Found] = []
     @State private var note: String?  // what the search says
@@ -199,12 +228,12 @@ struct NewPhoneLockSheet: View {
     static let limits = 10...43200  // minutes, see phone.py
 
     var body: some View {
-        SheetForm(title: "New iPhone Lock", primary: making ? "Preparing…" : "Continue",
+        SheetForm(title: "New \(device.name) Lock", primary: making ? "Preparing…" : "Continue",
                   primaryDisabled: making || (picked.isEmpty && word.isEmpty) || !Self.limits.contains(minutes),
                   action: { if word.isEmpty { asking = true } else { add() } }) {
             Section("Apps and Websites") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading, spacing: 10) {
-                    ForEach(model.phone?.apps ?? []) { app in
+                    ForEach(model.phones[device]?.apps ?? []) { app in
                         Toggle(app.label, isOn: Binding(get: { picked.contains(app.key) },
                                                         set: { if $0 { picked.insert(app.key) } else { picked.remove(app.key) } }))
                     }
@@ -244,10 +273,11 @@ struct NewPhoneLockSheet: View {
                 if !Self.limits.contains(minutes) { Text("Between 10 minutes and 30 days.").foregroundStyle(Ink.red) }
             }
         }
+        .onAppear { extras = Extra.saved(device) }
         .confirmationDialog("Lock for \(Words.length(Double(minutes) * 60))?", isPresented: $asking) {
             Button("Make the Lock") { make() }
         } message: {
-            Text("Once it's installed on the iPhone, you can't end it early.")
+            Text("Once it's installed on the \(device.name), you can't end it early.")
         }
     }
 
@@ -258,7 +288,7 @@ struct NewPhoneLockSheet: View {
         let w = word
         guard !w.isEmpty else { return }
         found = []; note = nil
-        if let known = model.phone?.apps.first(where: { $0.label.lowercased() == w.lowercased() }) {
+        if let known = model.phones[device]?.apps.first(where: { $0.label.lowercased() == w.lowercased() }) {
             picked.insert(known.key); typed = ""
         } else if w.contains("."), !w.contains(" ") {
             guard let site = Extra.website(w) else { note = "That isn't a website address."; return }
@@ -267,7 +297,7 @@ struct NewPhoneLockSheet: View {
             note = "Looking in the App Store…"
             Task {
                 do {
-                    let apps = try await AppStore.find(w)
+                    let apps = try await AppStore.find(w, for: device)
                     guard word == w else { return }
                     found = apps
                     note = apps.isEmpty ? "No app called “\(w)”." : nil
@@ -277,14 +307,14 @@ struct NewPhoneLockSheet: View {
     }
 
     private func take(_ x: Extra) {
-        if !extras.contains(where: { $0.id == x.id }) { extras.append(x); Extra.saved = extras }
+        if !extras.contains(where: { $0.id == x.id }) { extras.append(x); Extra.save(extras, device) }
         picked.insert(x.id)
         typed = ""; found = []; note = nil
     }
 
     private func forget(_ x: Extra) {
         extras.removeAll { $0.id == x.id }; picked.remove(x.id)
-        Extra.saved = extras
+        Extra.save(extras, device)
     }
 
     private func make() {
@@ -292,27 +322,29 @@ struct NewPhoneLockSheet: View {
         let mine = extras.filter { picked.contains($0.id) }
         model.run {
             defer { making = false }
-            model.phone = try await model.call("phone-make", ["apps": model.phone?.apps.map(\.key).filter(picked.contains) ?? [],
+            model.phones[device] = try await model.call("phone-make", ["device": device.rawValue,
+                                                              "apps": model.phones[device]?.apps.map(\.key).filter(picked.contains) ?? [],
                                                               "sites": mine.filter(\.site).map(\.id).joined(separator: " "),
                                                               "more": mine.filter { !$0.site }.map { ["id": $0.id, "name": $0.name] },
                                                               "seconds": minutes * 60,
                                                               "no_new_apps": noNewApps], as: PhoneStatus.self)
             dismiss()
             try? await Task.sleep(for: .milliseconds(400))  // one sheet closes before the next opens
-            model.phoneInstalling = true
+            model.phoneInstalling = device
         }
     }
 }
 
 struct InstallPhoneLockSheet: View {
+    let device: Handheld
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
 
     var body: some View {
-        let lock = model.phone?.first("waiting")
-        let link = model.phone?.link
-        SheetForm(title: "Install It on the iPhone", primary: "It's Installed", primaryDisabled: lock == nil, action: {
-            if let lock { model.phone("phone-confirm", ["id": lock.id]) }
+        let lock = model.phones[device]?.first("waiting")
+        let link = model.phones[device]?.link
+        SheetForm(title: "Install It on the \(device.name)", primary: "It's Installed", primaryDisabled: lock == nil, action: {
+            if let lock { model.phone(device, "phone-confirm", ["id": lock.id]) }
             dismiss()
         }) {
             Section {
@@ -320,9 +352,9 @@ struct InstallPhoneLockSheet: View {
                     VStack(spacing: 10) {
                         Image(nsImage: qr).interpolation(.none).resizable().frame(width: 148, height: 148)
                             .padding(14).background { Color.white; Frame(radius: 10, width: 2, seed: 14).fill(Ink.lead) }
-                            .accessibilityLabel("QR code for the iPhone")
+                            .accessibilityLabel("QR code for the \(device.name)")
                         if link.fetched {
-                            Label("The iPhone has downloaded it", mark: .ok)
+                            Label("The \(device.name) has downloaded it", mark: .ok)
                         } else {
                             HStack(spacing: 4) {
                                 Text("Works for")
@@ -338,7 +370,7 @@ struct InstallPhoneLockSheet: View {
             }
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("1. Scan the code with the iPhone, on the same Wi-Fi.")
+                    Text("1. Scan the code with the \(device.name), on the same Wi-Fi.")
                     Text("2. In Safari, tap Download Lock, then Allow.")
                     Text("3. In Settings, tap Profile Downloaded, then Install.")
                 }
@@ -350,7 +382,7 @@ struct InstallPhoneLockSheet: View {
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                await model.refreshPhone()
+                await model.refreshPhone(device)
             }
         }
     }
@@ -364,40 +396,48 @@ struct InstallPhoneLockSheet: View {
 }
 
 struct PhoneSetupSheet: View {
+    let device: Handheld
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     @State private var supervised = false
 
     var body: some View {
-        SheetForm(title: "Set Up Your iPhone", primary: "Done", action: {
-            if supervised != (model.phone?.ready ?? false) { model.phone("phone-ready", ["on": supervised]) }
+        SheetForm(title: "Set Up Your \(device.name)", primary: "Done", action: {
+            if supervised != (model.phones[device]?.ready ?? false) { model.phone(device, "phone-ready", ["on": supervised]) }
             dismiss()
         }) {
             Section {
-                Text("iOS only obeys app blocks on a “supervised” iPhone. Turning that on erases the phone once.")
+                Text("App blocks only work on a “supervised” \(device.name), one that's managed by an organization. The organization is you. Turning that on erases the \(device.name) once.")
             }
             Section("Before You Erase") {
                 step("Know your Apple Account password, and have a second way to get its codes (this Mac, or another phone number).")
-                step("Move authenticator codes off the phone, or turn on their sync. Without them you could lose accounts.")
-                step("Back up WhatsApp in its own settings. Telegram secret chats are lost.")
-                step("eSIM: ask your carrier how to get it back, or move it to another phone.")
+                step("Move authenticator codes off the \(device.name), or turn on their sync. Without them you could lose accounts.")
+                if device == .ipad {
+                    step("In Files, move what's in “On My iPad” to iCloud Drive. Drawing and note apps may keep work only on the iPad: export it.")
+                    step("If it has an eSIM, ask your carrier how to get it back.")
+                } else {
+                    step("Back up WhatsApp in its own settings. Telegram secret chats are lost.")
+                    step("eSIM: ask your carrier how to get it back, or move it to another phone.")
+                }
+                step("If Screen Time has a code, have it at hand. Turning off Find My may ask for it.")
                 step("Wait for Photos to finish uploading, then back up to iCloud and, encrypted, to this Mac.")
             }
             Section {
-                step("Get Apple Configurator from the Mac App Store. Turn off Find My on the iPhone.")
-                step("Connect the iPhone, choose Prepare, Manual Configuration, and tick Supervise Devices. Skip device management. This erases it.")
-                step("On the iPhone, restore your backup, then turn Find My on again.")
-                step("Look in Settings, General, About. It should say the iPhone is supervised.")
+                step("Get Apple Configurator from the Mac App Store. Turn off Find My on the \(device.name).")
+                step("Connect the \(device.name), choose Prepare, Manual Configuration, and tick Supervise Devices. Skip device management.")
+                step("When it asks for an organization, skip signing in and make one with any name. Use the same one for your iPhone and iPad. Preparing then erases the \(device.name).")
+                step("On the \(device.name), restore your backup, then turn Find My on again.")
+                step("Look in Settings, General, About. It should say the \(device.name) is supervised.")
             } header: {
                 Text("Set It Up")
             } footer: {
                 Text("If it doesn't say so after restoring, prepare it again and set it up as new instead of from the backup.")
             }
             Section {
-                Toggle("About Says My iPhone Is Supervised", isOn: $supervised)
+                Toggle("About Says My \(device.name) Is Supervised", isOn: $supervised)
             }
         }
-        .onAppear { supervised = model.phone?.ready ?? false }
+        .onAppear { supervised = model.phones[device]?.ready ?? false }
     }
 
     private func step(_ text: String) -> some View {

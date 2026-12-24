@@ -21,7 +21,8 @@ struct RootView: View {
                 VStack(spacing: 0) {
                     TopBar()
                     switch model.tab {
-                    case "iphone": PhoneView()
+                    case "iphone": PhoneView(device: .iphone)
+                    case "ipad": PhoneView(device: .ipad)
                     case "mac": MacView()
                     default: HomeView()
                     }
@@ -76,6 +77,7 @@ struct TopBar: View {
             tab("Passwords", "passwords")
             tab("Mac", "mac")
             tab("iPhone", "iphone")
+            tab("iPad", "ipad")
             Spacer()
         }
         .frame(height: 54)
@@ -92,7 +94,7 @@ struct TopBar: View {
         }
     }
 
-    private var passwords: Bool { model.tab != "iphone" && model.tab != "mac" }
+    private var passwords: Bool { !["mac", "iphone", "ipad"].contains(model.tab) }
 
     private func tab(_ title: String, _ key: String) -> some View {
         let on = model.tab == key || (key == "passwords" && passwords)

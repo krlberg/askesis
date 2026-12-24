@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import core, macguard
+from . import core, macguard, others
 from .core import SocialLockError
 
 # A hosts file can't say "and everything below it", so these list the names that matter for each service.
@@ -229,6 +229,7 @@ def status() -> dict:
     up = running()
     return {"service": up, "outdated": up and (st.get("version", 0) < macguard.VERSION or _old_certificate()), "profiles": out,
             "others": [dict(_facts(x), id=x["id"], name=x["name"] or "Lock") for x in on if x["profile"] not in known],
+            "guards": others.listed("mac"),
             "items": [{"key": k, "label": v["label"]} for k, v in ITEMS.items()], "install": install_command(),
             "remove": ["/usr/bin/python3", "-I", "-B", str(macguard.HOME / "macguard.py"), "uninstall"], "root": str(macguard.CERTS / "root.pem")}
 

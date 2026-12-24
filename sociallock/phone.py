@@ -1,10 +1,10 @@
-"""iPhone locks: configuration profiles that block apps and websites until a time, then remove themselves.
+"""iPhone and iPad locks: configuration profiles that block apps and websites until a time, then remove themselves.
 
-Only a SUPERVISED iPhone obeys them (Apple Configurator, which erases the phone once). Each profile has a random
+Only a SUPERVISED device obeys them (Apple Configurator, which erases it once). Each profile has a random
 removal password. It's sealed (drand until the end time, plus a puzzle) and saved in every place before the profile
 exists, so a lock that doesn't end by itself can always be removed. The profile itself is only ever in memory.
 
-The iPhone gets it over the local Wi-Fi from a link with a random token: at most 10 minutes, one lock at a time,
+The device gets it over the local Wi-Fi from a link with a random token: at most 10 minutes, one lock at a time,
 and never handed to this Mac itself (the file contains the removal password).
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Optional
 
-from . import core
+from . import core, others
 from .core import SocialLockError
 
 # Bundle IDs checked against the App Store (itunes.apple.com/lookup), December 2026.
@@ -53,46 +53,62 @@ KEEP = {"com.apple.preferences", "com.apple.mobilephone"}  # Settings is where a
 ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 
 
-def _dir():
-    return core.STORE / "phone-locks"
+# Each has its own locks, folders and setup. `name` is also the folder's name in the copies.
+DEVICES = {"iphone": {"name": "iPhone", "locks": "phone-locks", "settings": "phone.json"},
+           "ipad": {"name": "iPad", "locks": "ipad-locks", "settings": "ipad.json"}}
 
 
-def _settings_file():
-    return core.STORE / "phone.json"
+def _device(device: str) -> dict:
+    if device not in DEVICES:
+        raise SocialLockError("Unknown device.")
+    return DEVICES[device]
 
 
-def ready() -> bool:
+def _of(rec: dict) -> str:
+    return "ipad" if rec.get("device") == "ipad" else "iphone"  # the first locks didn't say: they're the iPhone's
+
+
+def _dir(device: str = "iphone"):
+    return core.STORE / _device(device)["locks"]
+
+
+def _settings_file(device: str):
+    return core.STORE / _device(device)["settings"]
+
+
+def ready(device: str = "iphone") -> bool:
     try:
-        return json.loads(_settings_file().read_text()).get("supervised") is True
+        return json.loads(_settings_file(device).read_text()).get("supervised") is True
     except (OSError, ValueError, AttributeError):
         return False
 
 
-def set_ready(on: bool) -> None:
-    core.write_atomic(_settings_file(), json.dumps({"supervised": bool(on)}).encode())
+def set_ready(on: bool, device: str = "iphone") -> None:
+    core.write_atomic(_settings_file(device), json.dumps({"supervised": bool(on)}).encode())
 
 
 # ------------------------------------------------------------------------------------ records (sealed, never plain)
 def _save(rec: dict) -> int:
     """This Mac first (that one has to work), then the copies. Returns how many places have it."""
     data = json.dumps(rec, indent=1).encode()
-    _dir().mkdir(parents=True, exist_ok=True)
-    core.write_atomic(_dir() / f"{rec['id']}.json", data)
+    here, name = _dir(_of(rec)), DEVICES[_of(rec)]["name"]
+    here.mkdir(parents=True, exist_ok=True)
+    core.write_atomic(here / f"{rec['id']}.json", data)
     n = 1
     for r in core.roots():
         try:
-            (r / "iPhone").mkdir(parents=True, exist_ok=True)
-            core.write_atomic(r / "iPhone" / f"{rec['id']}.json", data)
-            n += (r / "iPhone" / f"{rec['id']}.json").read_bytes() == data
+            (r / name).mkdir(parents=True, exist_ok=True)
+            core.write_atomic(r / name / f"{rec['id']}.json", data)
+            n += (r / name / f"{rec['id']}.json").read_bytes() == data
         except OSError:
             continue
     return n
 
 
-def records() -> List[dict]:
-    """Every lock, newest first, from this Mac and (on a new Mac) from the copies."""
+def records(device: str = "iphone") -> List[dict]:
+    """A device's locks, newest first, from this Mac and (on a new Mac) from the copies."""
     out: Dict[str, dict] = {}
-    for d in [_dir()] + [r / "iPhone" for r in core.roots()]:
+    for d in [_dir(device)] + [r / DEVICES[device]["name"] for r in core.roots()]:
         try:
             files = sorted(d.glob("*.json"))
         except OSError:
@@ -100,7 +116,7 @@ def records() -> List[dict]:
         for f in files:
             try:
                 r = json.loads(f.read_text())
-                if ID.fullmatch(r["id"]) and float(r["until"]) and r["capsule"] and isinstance(r["label"], str):
+                if ID.fullmatch(r["id"]) and _of(r) == device and float(r["until"]) and r["capsule"] and isinstance(r["label"], str):
                     out.setdefault(r["id"], r)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -108,10 +124,11 @@ def records() -> List[dict]:
 
 
 def _get(lock_id: str) -> dict:
-    for r in records():
-        if r["id"] == lock_id:
-            return r
-    raise SocialLockError("That iPhone lock isn't here any more.")
+    for device in DEVICES:
+        for r in records(device):
+            if r["id"] == lock_id:
+                return r
+    raise SocialLockError("That lock isn't here any more.")
 
 
 def state_of(rec: dict) -> str:
@@ -122,10 +139,26 @@ def state_of(rec: dict) -> str:
     return "on" if rec.get("installed") else "waiting"
 
 
-def status() -> dict:
-    locks = [{"id": r["id"], "label": r["label"], "until": r["until"], "state": state_of(r)} for r in records()]
-    link = _link.info() if _link else None
-    return {"ready": ready(), "link": link, "locks": [x for x in locks if x["state"] != "discarded"][:20],
+def _since(rec: dict) -> float:
+    """When it was installed, or (for the first locks) made. Only to show it."""
+    at = rec.get("since")
+    return float(at) if isinstance(at, (int, float)) and at > 0 else datetime.strptime(rec["id"][:15], "%Y%m%d-%H%M%S").timestamp()
+
+
+def _facts(rec: dict) -> dict:
+    out = {"id": rec["id"], "label": rec["label"], "until": rec["until"], "state": state_of(rec), "no_new_apps": rec.get("no_new_apps") is True}
+    try:
+        out["since"] = _since(rec)
+        out["puzzle"] = max(1, round(int(rec["puzzle"]["T"]) / rec["puzzle"]["rate"]))
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        pass
+    return out
+
+
+def status(device: str = "iphone") -> dict:
+    link = _links.get(device)
+    return {"ready": ready(device), "link": link.info() if link else None,
+            "locks": [_facts(r) for r in records(device) if state_of(r) != "discarded"][:20], "others": others.listed(device),
             "apps": [{"key": k, "label": a["label"]} for k, a in APPS.items()]}
 
 
@@ -165,7 +198,7 @@ def _payload(ptype: str, ident: str, name: str, content: dict) -> dict:
 
 
 def build_profile(rec: dict, password: str) -> bytes:
-    ident = f"local.askesis.phone.{rec['id']}"
+    ident = f"local.askesis.{'ipad' if _of(rec) == 'ipad' else 'phone'}.{rec['id']}"
     limits: dict = {"forceAutomaticDateAndTime": True}  # or moving the clock forward would end the lock
     if rec["bundle_ids"]:
         limits["blockedAppBundleIDs"] = rec["bundle_ids"]
@@ -185,13 +218,15 @@ def build_profile(rec: dict, password: str) -> bytes:
         "RemovalDate": end, "PayloadContent": content})
 
 
-def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False, more: Optional[list] = None) -> dict:
-    """Makes a lock and starts offering it to the iPhone. Nothing is blocked until it's installed there."""
-    if not ready():
-        raise SocialLockError("Set up the iPhone first.")
-    if any(state_of(r) == "on" for r in records()):
-        raise SocialLockError("An iPhone lock is already on. Start the next one when it ends.")
-    if any(state_of(r) == "waiting" for r in records()):
+def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False, more: Optional[list] = None,
+         device: str = "iphone") -> dict:
+    """Makes a lock and starts offering it to the device. Nothing is blocked until it's installed there."""
+    name = _device(device)["name"]
+    if not ready(device):
+        raise SocialLockError(f"Set up the {name} first.")
+    if any(state_of(r) == "on" for r in records(device)):
+        raise SocialLockError(f"An {name} lock is already on. Start the next one when it ends.")
+    if any(state_of(r) == "waiting" for r in records(device)):
         raise SocialLockError("Say first whether the last lock was installed.")
     if any(a not in APPS for a in apps):
         raise SocialLockError("Unknown app.")
@@ -200,10 +235,10 @@ def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False,
     if not apps and not extra and not typed:
         raise SocialLockError("Pick at least one app or website.")
     if not MIN_SECONDS <= seconds <= MAX_SECONDS:
-        raise SocialLockError("An iPhone lock lasts between 10 minutes and 30 days.")
+        raise SocialLockError(f"An {name} lock lasts between 10 minutes and 30 days.")
     until = core.round_time(core.round_at(time.time() + seconds))
     blocked = [s for a in apps for s in APPS[a]["sites"]]
-    rec = {"id": f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}", "v": 1, "until": until,
+    rec = {"id": f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}", "v": 1, "device": device, "until": until,
            "label": ", ".join([APPS[a]["label"] for a in apps] + [t["name"] for t in typed] + extra),
            "bundle_ids": list(dict.fromkeys([i for a in apps for i in APPS[a]["ids"]] + [t["id"] for t in typed])),
            "sites": blocked + [s for s in extra if s not in blocked], "no_new_apps": bool(no_new_apps)}
@@ -216,20 +251,21 @@ def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False,
     puzzle = core.make_puzzle(password.encode(), max(2 * seconds, seconds + 3 * 86400) / 86400)
     puzzle["how"] = puzzle["how"].replace("the vault's private key", "the removal password")
     rec.update(capsule=capsule.decode(), round=rnd, puzzle=puzzle,
-               how="Removal password for the lock on the iPhone. After the date: save \"capsule\" to a file and run  tle -d <file>")
+               how=f"Removal password for the lock on the {name}. After the date: save \"capsule\" to a file and run  tle -d <file>")
     if _save(rec) < min(2, 1 + len(core.roots())):
         discard(rec["id"])
         raise SocialLockError("Couldn't save the way back in to a second place, so no lock was made.")
-    offer(rec["id"], build_profile(rec, password))
-    return status()
+    offer(rec["id"], build_profile(rec, password), device)
+    return status(device)
 
 
 def confirm(lock_id: str) -> dict:
     rec = _get(lock_id)
-    rec["installed"] = True
-    _save(rec)
-    stop_link()
-    return status()
+    if not rec.get("installed"):
+        rec.update(installed=True, since=time.time())
+        _save(rec)
+    stop_link(_of(rec))
+    return status(_of(rec))
 
 
 def discard(lock_id: str) -> dict:
@@ -239,8 +275,8 @@ def discard(lock_id: str) -> dict:
         raise SocialLockError("That lock is on. It ends by itself.")
     rec["discarded"] = True
     _save(rec)
-    stop_link()
-    return status()
+    stop_link(_of(rec))
+    return status(_of(rec))
 
 
 def removal_password(lock_id: str) -> str:
@@ -253,10 +289,10 @@ def removal_password(lock_id: str) -> str:
 
 def solve(lock_id: str, report) -> str:
     rec = _get(lock_id)
-    return core.solve_puzzle(rec["puzzle"], _dir() / f"{lock_id}.progress", report).decode()
+    return core.solve_puzzle(rec["puzzle"], _dir(_of(rec)) / f"{lock_id}.progress", report).decode()
 
 
-# ------------------------------------------------------------------------------------ handing it to the iPhone
+# ------------------------------------------------------------------------------------ handing it to the device
 PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Askesis</title>
 <style>:root{color-scheme:light dark}body{font:17px/1.45 -apple-system;margin:0;padding:32px 20px;max-width:32em}
 h1{font-size:28px;margin:0 0 8px}a.b{display:block;background:#0a5fd6;color:#fff;text-align:center;padding:15px;
@@ -264,10 +300,10 @@ border-radius:14px;text-decoration:none;font-weight:600;margin:24px 0}li{margin:
 
 
 class _Link:
-    def __init__(self, lock_id: str, profile: bytes):
+    def __init__(self, lock_id: str, profile: bytes, device: str):
         self.lock_id, self.profile, self.token = lock_id, profile, secrets.token_urlsafe(16)
         self.expires, self.fetched = time.time() + LINK_SECONDS, False
-        link = self
+        link, name = self, _device(device)["name"]
 
         class Handler(BaseHTTPRequestHandler):
             timeout = 20
@@ -286,14 +322,14 @@ class _Link:
                 if not good or time.time() > link.expires:
                     return self._reply(404, (PAGE + "<h1>This link has expired</h1><p>Make a new lock in Askesis.").encode())
                 if not core.ENV("SOCIALLOCK_PHONE_TEST") and self.client_address[0] in ("127.0.0.1", self.connection.getsockname()[0]):
-                    return self._reply(403, (PAGE + "<h1>Open this on the iPhone</h1><p>Scan the code with its camera.").encode())
+                    return self._reply(403, (PAGE + f"<h1>Open this on the {name}</h1><p>Scan the code with its camera.").encode())
                 if parts[2:] == ["Askesis.mobileconfig"]:
                     link.fetched = True
                     return self._reply(200, link.profile, "application/x-apple-aspen-config")
                 rec = _get(link.lock_id)
-                self._reply(200, (PAGE + f"""<h1>Lock this iPhone</h1><p>{html.escape(rec['label'])}<br>
+                self._reply(200, (PAGE + f"""<h1>Lock this {name}</h1><p>{html.escape(rec['label'])}<br>
 until <b>{html.escape(core.fmt_time(rec['until']))}</b></p><a class=b href="/{link.token}/Askesis.mobileconfig">Download Lock</a>
-<ol><li>Tap Allow.<li>Open Settings, then <b>Profile Downloaded</b>.<li>Tap Install and enter your iPhone passcode.</ol>
+<ol><li>Tap Allow.<li>Open Settings, then <b>Profile Downloaded</b>.<li>Tap Install and enter your {name} passcode.</ol>
 <p>Not in Safari? Copy this address into Safari, other browsers can't install it.""").encode())
 
             def log_message(self, *a) -> None:  # the token never goes into a log
@@ -319,7 +355,7 @@ until <b>{html.escape(core.fmt_time(rec['until']))}</b></p><a class=b href="/{li
         self.server.server_close()
 
 
-_link: Optional[_Link] = None
+_links: Dict[str, _Link] = {}
 
 
 def _host() -> str:
@@ -330,14 +366,14 @@ def _host() -> str:
     return f"{name or socket.gethostname().split('.')[0]}.local"
 
 
-def offer(lock_id: str, profile: bytes) -> None:
-    global _link
-    stop_link()
-    _link = _Link(lock_id, profile)
+def offer(lock_id: str, profile: bytes, device: str = "iphone") -> None:
+    stop_link(device)
+    _links[device] = _Link(lock_id, profile, device)
 
 
-def stop_link() -> None:
-    global _link
-    if _link:
-        _link.stop()
-        _link = None
+def stop_link(device: Optional[str] = None) -> None:
+    """That device's link, or all of them."""
+    for d in [device] if device else list(_links):
+        link = _links.pop(d, None)
+        if link:
+            link.stop()

@@ -1,8 +1,8 @@
 // Draws the Askesis icon into an .iconset folder: a pencil drawing of Epictetus, who taught askesis (training), on a
 // white paper tile (Apple's icon grid). An original drawing, stroke by stroke; the same every time it's built.
 // Usage: make_icon <out.iconset> [folder]   (the folder gets Portrait.heic, the drawing alone, and Face-*.heic, the
-// same drawing in other poses, so that in the app he can blink, turn his head and smile; Phone.heic and
-// Laptop*.heic are laid over those)
+// same drawing in other poses, so that in the app he can blink, turn his head and smile; Phone.heic,
+// Tablet.heic and Laptop*.heic are laid over those)
 import Cocoa
 
 func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
@@ -367,7 +367,7 @@ func portrait(_ p: Pencil, small: Bool, pose: Pose = Pose()) {
 }
 
 /// What he holds in the other tabs. It's drawn on its own, to lay over any face: only his head ever moves.
-enum Item: String { case phone = "Phone", laptop = "Laptop", typing = "Laptop-typing" }
+enum Item: String { case phone = "Phone", tablet = "Tablet", laptop = "Laptop", typing = "Laptop-typing" }
 
 func holding(_ p: Pencil, _ item: Item) {
     p.dice = Dice(s: 90)
@@ -445,6 +445,30 @@ func holding(_ p: Pencil, _ item: Item) {
         for (k, tip) in [714, 706, 710, 722].enumerated() {
             let y = 698 + CGFloat(k) * 31
             finger(P(x: 832, y: y + 10), P(x: CGFloat(tip), y: y - 6), 31)
+        }
+        p.loose = .identity
+    case .tablet:  // in front of his chest, its back to us, a hand at its side
+        let arm = pts([760, 868, 752, 950, 736, 1060, 846, 1060, 850, 960, 848, 872])
+        fill(arm)
+        p.contour([850, 850, 854, 920, 850, 990, 842, 1060], width: 5.5, dark: 0.85)
+        p.contour([764, 962, 754, 1010, 744, 1060], width: 5.5, dark: 0.85)
+        p.hatch([764, 962, 754, 1010, 744, 1060, 790, 1060, 798, 990, 800, 950], angle: 2.1, gap: 11, dark: 0.42)
+        p.loose = CGAffineTransform(translationX: 645, y: 812).rotated(by: 0.09).translatedBy(x: -690, y: -820)
+        fill(ring(P(x: 838, y: 826), 36, 76))  // the hand behind it
+        outline(Array(ring(P(x: 838, y: 826), 36, 76, from: -1.7)[0...20]), width: 5.5)
+        let body = box(CGRect(x: 574, y: 660, width: 256, height: 340), 27)
+        fill(body)
+        p.hatch([578, 690, 660, 664, 640, 800, 600, 996, 578, 990], angle: 1.9, gap: 12, dark: 0.32)
+        p.hatch([800, 664, 828, 690, 828, 780], angle: 2.0, gap: 13, dark: 0.2)
+        outline(body, width: 8)
+        let bump = box(CGRect(x: 592, y: 678, width: 44, height: 44), 14)
+        fill(bump); outline(bump, width: 5)
+        outline(ring(P(x: 614, y: 700), 10, 10), width: 5, dark: 0.98)
+        p.stroke(ring(P(x: 614, y: 700), 3.5, 3.5), width: 5, dark: 0.9, wobble: 0.3, taper: false)
+        apple(P(x: 696, y: 822), 32)
+        for (k, tip) in [752, 742, 746, 760].enumerated() {
+            let y = 780 + CGFloat(k) * 32
+            finger(P(x: 846, y: y + 10), P(x: CGFloat(tip), y: y - 6), 32)
         }
         p.loose = .identity
     case .laptop, .typing:  // open in front of him, and he's at work on it; the second page is the same with other fingers down
@@ -581,7 +605,7 @@ if CommandLine.arguments.count > 2 {
         CGImageDestinationAddImage(f, d, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
         CGImageDestinationFinalize(f)
     }
-    var faces: [(String, Int, Pose, Item?)] = [("Portrait", 1100, Pose(), nil), ("Phone", 600, Pose(), .phone), ("Laptop", 600, Pose(), .laptop), ("Laptop-typing", 600, Pose(), .typing)]
+    var faces: [(String, Int, Pose, Item?)] = [("Portrait", 1100, Pose(), nil), ("Phone", 600, Pose(), .phone), ("Tablet", 600, Pose(), .tablet), ("Laptop", 600, Pose(), .laptop), ("Laptop-typing", 600, Pose(), .typing)]
     for (e, eyes) in [0, 0.45, 1].enumerated() {
         for (t, turn) in [-0.42, -0.28, -0.14, 0, 0.12].enumerated() { faces.append(("Face-turn\(t)-eyes\(e)", 600, Pose(turn: turn, eyes: eyes), nil)) }
         for (m, smile) in [0.5, 1].enumerated() { faces.append(("Face-smile\(m + 1)-eyes\(e)", 600, Pose(eyes: eyes, smile: smile), nil)) }

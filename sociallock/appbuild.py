@@ -22,7 +22,7 @@ def compile_app(src: Path, out: Path) -> None:
     _run(["strip", "-x", out])  # names only a debugger needs: half the size
 
 
-ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py")
+ENGINE_FILES = ("__init__.py", "__main__.py", "core.py", "clipboard.py", "plain.py", "phone.py", "others.py", "mac.py", "macguard.py", "cli.py", "ui.py", "appbuild.py")
 
 # The engine's launcher inside the app. It handles passwords, so it runs on Apple's Python in isolated mode: no
 # settings from the environment and no code from folders other apps can write to. (The puzzle solver, which never
@@ -68,7 +68,7 @@ def build(src: Path, app: Path, tle: Path, bundle_id: str = "local.sociallock.ap
         plist = {
             "CFBundleName": name, "CFBundleDisplayName": name,
             "CFBundleIdentifier": bundle_id, "CFBundleExecutable": "SocialLock",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.4", "CFBundleVersion": "9",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.5", "CFBundleVersion": "10",
             "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHumanReadableCopyright": "Askesis: training attention by holding back.",

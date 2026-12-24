@@ -296,15 +296,16 @@ def api(st: State, path: str, body: dict):
         return mac.solve(str(body.get("id")), body.get("pause") is True)
     if path == "mac-open":
         return mac.open_due()
+    device = str(body.get("device") or "iphone")
     if path == "phone":
-        return phone.status()
+        return phone.status(device)
     if path == "phone-ready":
-        phone.set_ready(body.get("on") is True)
-        return phone.status()
+        phone.set_ready(body.get("on") is True, device)
+        return phone.status(device)
     if path == "phone-make":
         return phone.make([str(a) for a in body.get("apps") or []], str(body.get("sites") or ""), float(body["seconds"]),
                           body.get("no_new_apps") is True,
-                          [m for m in body.get("more") or [] if isinstance(m, dict)])
+                          [m for m in body.get("more") or [] if isinstance(m, dict)], device)
     if path == "phone-confirm":
         return phone.confirm(str(body.get("id")))
     if path == "phone-discard":
