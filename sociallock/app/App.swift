@@ -58,6 +58,15 @@ struct AskesisApp: App {
                     Task { await delegate.model.refresh() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                Divider()
+                Button("Drafting Sheet") {
+                    guard delegate.model.unlocked else { return }
+                    delegate.model.draftingMode.toggle()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { delegate.model.checkForUpdates(aloud: true) }
             }
             CommandGroup(after: .appSettings) {
                 Button("Lock Askesis") { delegate.model.lock() }.keyboardShortcut("l", modifiers: [.command, .control])

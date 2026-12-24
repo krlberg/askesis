@@ -23,8 +23,15 @@ private struct Heads: Decodable {
 @MainActor final class Epictetus: ObservableObject {
     static let shared = Epictetus()
     @Published fileprivate(set) var smiles = 0
+    @Published fileprivate(set) var celebrations = 0
     fileprivate var smiledAt = Date.distantPast
+    fileprivate var celebratedAt = Date.distantPast
     static func smile() { shared.smiledAt = Date(); shared.smiles += 1 }
+    static func celebrate() {
+        let now = Date()
+        shared.smiledAt = now; shared.smiles += 1
+        shared.celebratedAt = now; shared.celebrations += 1
+    }
 
     private static var pages: [String: (image: CGImage, used: Int)] = [:]
     private static var turned = 0
@@ -85,6 +92,7 @@ private struct Heads: Decodable {
     private(set) var look = Look() { didSet { if look != oldValue { changed() } } }
     var changed: () -> Void = {}
     @Published private(set) var peeking = false  // asleep, with one look at who's there
+    @Published fileprivate(set) var hovering = false
 
     static let rest = CGPoint.zero, atYou = CGPoint(x: -0.42, y: 0)  // turns of his head: he sits half turned to the right
     private var head = rest, speed = CGPoint.zero, eyes = CGPoint.zero
@@ -107,6 +115,7 @@ private struct Heads: Decodable {
 
     func notice(_ at: CGPoint, over: Bool) {
         cursor = at; moved = Date(); self.over = over
+        if hovering != over { hovering = over }
         if asleep { peek(over) }
         wake()
         guard watching == nil else { return }
@@ -122,7 +131,7 @@ private struct Heads: Decodable {
         }
     }
 
-    func left() { over = false; if asleep { peek(false) } }
+    func left() { over = false; if hovering { hovering = false }; if asleep { peek(false) } }
 
     private func peek(_ on: Bool) {
         look.lids = on ? 1 : 0
@@ -327,6 +336,12 @@ struct Portrait: View {
     @State private var sneeze = 0
     @State private var sneezes = 0
     @State private var tap = false  // which of his fingers are down
+    @State private var boops: [Date] = []
+    @State private var quip: String?
+    @State private var celebrating = false
+
+    private static let boopQuips = ["Focus.", "Not now.", "Enough.", "Back to work."]
+    private static let nightQuips = ["Go to sleep.", "Nothing good is scrolled after midnight.", "Tomorrow still exists."]
 
     var body: some View {
         Group {
@@ -339,7 +354,45 @@ struct Portrait: View {
         }
         .frame(width: size * 704 / 876, height: size)
         .overlay(alignment: .topTrailing) { if asleep && !still && !gaze.peeking { Snores(size: size * 0.1).offset(x: size * 0.1, y: size * 0.12) } }
+        .overlay(alignment: .top) {
+            if celebrating && !still {
+                Celebration(size: size).offset(y: -size * 0.08)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let quip {
+                Text(quip)
+                    .font(.hand(max(13, size * 0.08)))
+                    .foregroundStyle(Ink.dark.opacity(0.86))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Ink.paper.opacity(0.95))
+                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.dark.opacity(0.35), lineWidth: 1))
+                    }
+                    .fixedSize()
+                    .offset(x: size * 0.28, y: -size * 0.06)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .allowsHitTesting(false)
+            }
+        }
         .task(id: [him.smiles, asleep ? 1 : 0, sneezes]) { await live() }
+        .task(id: him.celebrations) {
+            guard him.celebrations > 0, Date().timeIntervalSince(him.celebratedAt) < 2 else { return }
+            withAnimation(.easeOut(duration: 0.2)) { celebrating = true }
+            await wait(2.6)
+            withAnimation(.easeOut(duration: 0.4)) { celebrating = false }
+        }
+        .task(id: gaze.hovering) {
+            guard gaze.hovering, !asleep, quip == nil else { return }
+            let hour = Calendar.current.component(.hour, from: Date())
+            guard hour < 5 else { return }
+            await wait(2.0)
+            guard !Task.isCancelled, gaze.hovering, !asleep, quip == nil else { return }
+            withAnimation(.easeOut(duration: 0.35)) { quip = Self.nightQuips.randomElement() }
+            await wait(3.6)
+            if !Task.isCancelled { withAnimation(.easeOut(duration: 0.45)) { quip = nil } }
+        }
         .task { if holding == .laptop && !still { await type() } }
         .onDisappear { gaze.stop() }
         .accessibilityHidden(true)
@@ -349,6 +402,21 @@ struct Portrait: View {
 
     private func achoo() {
         guard !asleep, sneeze == 0 else { return }
+        let now = Date()
+        boops = boops.filter { now.timeIntervalSince($0) < 8 } + [now]
+        if boops.count >= 3 {
+            boops = []
+            Task {
+                gaze.busy = true
+                await gaze.face(CGPoint(x: 0.85, y: -0.05))  // turns away in quiet judgment
+                withAnimation(.easeOut(duration: 0.2)) { quip = Self.boopQuips.randomElement() }
+                await wait(2.6)
+                withAnimation(.easeOut(duration: 0.35)) { quip = nil }
+                gaze.busy = false
+                gaze.glance(Gaze.rest)
+            }
+            return
+        }
         Task {
             gaze.busy = true
             await gaze.face(Gaze.atYou)

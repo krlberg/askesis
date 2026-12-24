@@ -43,6 +43,7 @@ final class AppModel: ObservableObject {
     @Published var sealingSaved: String?
     static let tabs = ["passwords", "mac", "iphone", "ipad"]
     @Published var tab = "passwords"
+    @Published var draftingMode = false  // hidden ⇧⌘E easter egg: blueprint grid + reversed ship
 
     func selectTab(_ key: String) {
         guard unlocked, main.exists, Self.tabs.contains(key), key != tab else { return }
@@ -55,11 +56,12 @@ final class AppModel: ObservableObject {
         tab = Self.tabs[(i + delta + Self.tabs.count) % Self.tabs.count]
     }
 
-    /// 0...1: how far along the sealed password that opens next is. Nil if nothing is sealed.
+    /// 0...1: how far along the sealed password that opens next is. 1 if they're all open, nil if there are none.
     var lockProgress: Double? {
         var vaults = ownVaults.filter { (main.accounts[$0.account]?.passwords ?? 0) > 0 }.map { vault($0.name) }
         if main.exists, main.accounts.values.contains(where: { $0.vault == nil && $0.passwords > 0 }) { vaults.append(main) }
         let at = now.timeIntervalSince1970
+        if !vaults.isEmpty, vaults.allSatisfy({ $0.isOpen(at: now) }) { return 1 }
         return vaults.filter { !$0.isOpen(at: now) }.compactMap { v -> (left: Double, done: Double)? in
             if v.method == "puzzle" { let p = v.puzzleProgress ?? 0; return ((v.puzzleDays ?? 0) * 86400 * (1 - p), p) }
             guard let start = v.createdTs, v.unlockTs > start else { return nil }
@@ -77,7 +79,11 @@ final class AppModel: ObservableObject {
     @Published var phoneInstalling: Handheld?
     @Published var phonePasswordText: String?
     @Published var opened: [String: [OpenedAccount]] = [:]
-    @Published var lockScene: LockScene?  // the big lock in front of everything (BigLock.swift)
+    @Published var lockScene: LockScene? {  // the big lock in front of everything (BigLock.swift)
+        didSet { if lockScene == nil, oldValue?.kind == .unlocked, unlocked { Epictetus.celebrate() } }  // stars, once you can see him again
+    }
+    @Published var update: Updates.Result?
+    @Published var showingUpdate = false
     let waitlist = Waitlist()
 
     private var ticker: Timer?
@@ -494,6 +500,7 @@ final class AppModel: ObservableObject {
         run {
             let r = try await self.call("open", ["vault": name], as: OpenedVault.self)
             withAnimation(.smooth(duration: 0.3)) { self.opened[name] = r.accounts }
+            Epictetus.celebrate()
         }
     }
 

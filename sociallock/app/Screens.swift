@@ -28,11 +28,10 @@ struct RootView: View {
             }
         }
         .navigationTitle("Askesis")
-        .environment(\.paperTab, model.tab)
-        .environment(\.lockProgress, model.lockProgress)
-        .onPaper(folded: true)
+        .modifier(Page())
         .frame(minWidth: 520, minHeight: 480)
         .lockCurtain()
+        .modifier(UpdateAlert())
         .alert(model.errorTitle, isPresented: Binding(get: { model.showingError && !model.anySheetOpen },
                                                       set: { model.showingError = $0 })) {
             Button("OK") {}
@@ -64,6 +63,19 @@ struct RootView: View {
             Text("The list starts empty. Nothing is deleted: sealed passwords move to an archive and still open on their dates.")
         }
 
+    }
+}
+
+/// The window's paper, and what it knows: the tab you're on, how far the next lock is, and the drafting grid.
+private struct Page: ViewModifier {
+    @EnvironmentObject var model: AppModel
+    func body(content: Content) -> some View {
+        content
+            .overlay { if model.unlocked && model.main.exists { MarginNotes() } }
+            .onPaper(folded: true)
+            .environment(\.paperTab, model.tab)  // after the paper: it reads these too
+            .environment(\.lockProgress, model.lockProgress)
+            .environment(\.draftingMode, model.draftingMode)
     }
 }
 
@@ -173,7 +185,7 @@ struct HomeView: View {
                     Text("Still to lock again with a new password: \(Words.list(v.pendingRelock.map { v.platform($0).label })).")
                 }
             }
-            Section { SavedLine() }
+            Section { SavedLine(); VersionLine() }
         }
     }
 }
