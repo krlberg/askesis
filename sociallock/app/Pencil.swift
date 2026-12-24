@@ -872,6 +872,115 @@ struct PencilWait: View {
     }
 }
 
+// MARK: - More
+
+/// ⋯ after a row: a slip of paper with everything else you can do with it. `items` are the ones a right-click on the row shows.
+struct MoreButton<Items: View>: View {
+    let name: String
+    @ViewBuilder let items: () -> Items
+    @State private var open = false
+
+    var body: some View {
+        Button { open.toggle() } label: { MarkView(mark: .dots, size: 18).frame(width: 32, height: 20) }
+            .buttonStyle(.bare)
+            .padding(.horizontal, -7)  // easier to hit than it looks
+            .help("More for \(name)")
+            .accessibilityLabel("More for \(name)")
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 1) { items() }
+                    .buttonStyle(MoreChoice { open = false })
+                    .toggleStyle(MoreTick())
+                    .environment(\.onSlip, true)
+                    .padding(7)
+                    .frame(minWidth: 170).fixedSize()
+                    .background(Ink.paper)
+                    .environment(\.colorScheme, .light)
+            }
+    }
+}
+
+/// Choices behind one line: folded out on the slip, a submenu in a right-click menu.
+struct MoreGroup<Items: View>: View {
+    let title: String
+    @ViewBuilder let items: () -> Items
+    @Environment(\.onSlip) private var onSlip
+    @State private var open = false
+
+    init(_ title: String, @ViewBuilder items: @escaping () -> Items) { self.title = title; self.items = items }
+
+    var body: some View {
+        if onSlip {
+            VStack(alignment: .leading, spacing: 1) {
+                Button { open.toggle() } label: {
+                    MoreLine { Text(title); Spacer(minLength: 14); MarkView(mark: .down, size: 11).rotationEffect(.degrees(open ? 180 : 0)) }
+                }
+                .buttonStyle(.plain)
+                if open { items().padding(.leading, 14) }
+            }
+        } else {
+            Menu(title) { items() }
+        }
+    }
+}
+
+/// A choice in red. (On the slip, a button with the destructive role doesn't answer to clicks, so there it's only the colour.)
+struct MoreDelete: View {
+    let title: String
+    let action: () -> Void
+    @Environment(\.onSlip) private var onSlip
+
+    init(_ title: String, action: @escaping () -> Void) { self.title = title; self.action = action }
+
+    var body: some View {
+        if onSlip { Button(action: action) { Text(title).foregroundStyle(Ink.red) } } else { Button(title, role: .destructive, action: action) }
+    }
+}
+
+/// One line on the slip, marked while you point at it.
+private struct MoreLine<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var over = false
+    var body: some View {
+        HStack(spacing: 7) { content }
+            .font(.text(14)).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background { if over { RoundedRectangle(cornerRadius: 6).fill(Ink.highlighter) } }
+            .contentShape(Rectangle())
+            .onHover { over = $0 }
+    }
+}
+
+/// Puts the slip away first, and then does it: what it does may open a sheet.
+private struct MoreChoice: PrimitiveButtonStyle {
+    let close: () -> Void
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            close()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { configuration.trigger() }
+        } label: {
+            MoreLine { configuration.label }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MoreTick: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            MarkView(mark: .tick, size: 12).opacity(configuration.isOn ? 1 : 0)
+            configuration.label
+        }
+        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+    }
+}
+
+extension EnvironmentValues {
+    /// On the slip behind ⋯, not in a right-click menu.
+    fileprivate var onSlip: Bool { get { self[OnSlip.self] } set { self[OnSlip.self] = newValue } }
+    private struct OnSlip: EnvironmentKey { static let defaultValue = false }
+}
+
 // MARK: - The page
 
 /// Every form in the app: headings with a line under them, rows with fainter lines between, notes underneath.

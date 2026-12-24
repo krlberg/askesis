@@ -308,9 +308,7 @@ struct MacView: View {
                 } else {
                     Button("Lock…") { model.macLocking = p }.disabled(!s.service || s.outdated)
                 }
-                Menu { items(p) } label: { MarkView(mark: .dots, size: 18) }
-                    .menuStyle(.button).buttonStyle(.bare).menuIndicator(.hidden).fixedSize()
-                    .help("More for \(p.name)").accessibilityLabel("More for \(p.name)")
+                MoreButton(name: p.name) { items(p) }
             }
         } label: {
             Text(p.name)
@@ -329,7 +327,7 @@ struct MacView: View {
             Button("Edit…") { model.macEditing = p }
             Button("Duplicate…") { var c = p; c.id = ""; c.name += " 2"; model.macEditing = c }
             Divider()
-            Button("Delete…") { deleting = p }
+            MoreDelete("Delete…") { deleting = p }
         }
     }
 }

@@ -341,22 +341,16 @@ struct RowMenu: View {
         let open = own.map { model.vault($0).isOpen(at: model.now) } ?? false
         let vaultName = own ?? (vname == "backup" ? "backup" : "social")
         let older = model.secrets(vaultName, key).filter { $0.kind == "password" }.dropFirst()
-        Menu { RowMenu.items(model: model, key: key, vname: vname, list: list, info: info, state: state, mailbox: mailbox, p: p, own: own, open: open,
-                     vaultName: vaultName, older: Array(older)) } label: {
-            MarkView(mark: .dots, size: 18)
+        MoreButton(name: p.label) {
+            RowMenu.items(model: model, key: key, vname: vname, list: list, info: info, state: state, mailbox: mailbox, p: p, own: own, open: open,
+                          vaultName: vaultName, older: Array(older))
         }
-        .menuStyle(.button)
-        .buttonStyle(.bare)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("More for \(p.label)")
-        .accessibilityLabel("More for \(p.label)")
     }
 
     @ViewBuilder static func items(model: AppModel, key: String, vname: String, list: VaultInfo, info: AccountInfo?, state: AccountInfo.State, mailbox: Bool,
                                     p: Platform, own: String?, open: Bool, vaultName: String, older: [OpenedSecret]) -> some View {
             if !older.isEmpty {
-                Menu("Copy an Older Password") {
+                MoreGroup("Copy an Older Password") {
                     ForEach(Array(older.enumerated()), id: \.element.id) { i, sec in
                         Button(sec.confirmed == false ? "Older Password \(i + 1) (Not Confirmed)" : "Older Password \(i + 1)") {
                             model.copyOpened(vaultName, key, index: i + 1)
@@ -369,7 +363,7 @@ struct RowMenu: View {
                 Button("Seal It…") { model.sealingSaved = key }
                 Button("Copy Password") { model.copySaved(key) }
                 if (info?.plainOlder ?? 0) > 0 {
-                    Menu("Copy an Older Password") {
+                    MoreGroup("Copy an Older Password") {
                         ForEach(1...max(1, info?.plainOlder ?? 1), id: \.self) { i in
                             Button("Older Password \(i)") { model.copySaved(key, index: i) }
                         }
@@ -385,7 +379,7 @@ struct RowMenu: View {
             if !mailbox, vname != "backup" { Button("Edit…") { model.editingAccount = key } }
             if let url = p.url { Button("Open \(p.site)") { NSWorkspace.shared.open(url) } }
             if !mailbox {
-                Menu("Uses Mailbox") {
+                MoreGroup("Uses Mailbox") {
                     ForEach(list.mailboxKeys, id: \.self) { m in
                         Toggle(isOn: Binding(get: { list.mailboxOf(key) == m },
                                              set: { on in if on { model.setMeta(key, ["mailbox": m],
@@ -409,7 +403,7 @@ struct RowMenu: View {
             }
             if info != nil && info?.note != true && (info?.passwords ?? 0) + (info?.other ?? 0) == 0 && info?.plain == nil {
                 Divider()
-                Button("Remove from List", role: .destructive) { model.removeAccount(key) }
+                MoreDelete("Remove from List") { model.removeAccount(key) }
             }
     }
 }
