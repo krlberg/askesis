@@ -101,7 +101,7 @@ private struct TabContentView: View {
     }
 }
 
-/// The top of the page: the parts of the app, the one you're on highlighted, and the archive.
+/// The top of the page: the parts of the app, the one you're on highlighted.
 struct TopBar: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
@@ -114,11 +114,6 @@ struct TopBar: View {
             Spacer()
         }
         .frame(height: 54)
-        .overlay(alignment: .trailing) {
-            Button { model.openArchive() } label: { MarkView(mark: .archive, size: 19) }
-                .buttonStyle(.bare).help("Open Archive: the puzzle of every lock so far, in the Finder").accessibilityLabel("Open Archive")
-                .padding(.trailing, 26)
-        }
     }
 
     private var passwords: Bool { !["mac", "iphone", "ipad"].contains(model.tab) }

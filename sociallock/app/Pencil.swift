@@ -296,7 +296,7 @@ struct Boil<Content: View>: View {
 /// Every symbol in the app, as a few strokes in a 24 x 24 box.
 enum Mark: String {
     case envelope, cloud, at, chat, camera, briefcase, note, arrowUp, cross, person
-    case lock, key, plus, minus, dots, ok, warning, clipboard, clock, drive, calendar, touch, down, back, forward, paper, bullet, tick, circle, archive
+    case lock, key, plus, minus, dots, ok, warning, clipboard, clock, drive, calendar, touch, down, back, forward, paper, bullet, tick, circle
     case globe, book, star, heart, bolt, play, bell, home, bag, tag, bookmark, compass, flame, cup
 
     fileprivate typealias S = (curved: Bool, p: [Double])
@@ -337,7 +337,6 @@ enum Mark: String {
         case .bullet: return [Mark.ring(12, 12, 2.2), Mark.ring(12, 12, 1)]
         case .tick: return [(false, [3.6, 12.6, 9.6, 19.4, 21.4, 3.6])]
         case .circle: return [Mark.ring(12, 12, 9.2)]
-        case .archive: return [(false, [2.6, 4.4, 21.4, 4.2, 21.5, 9.2, 2.5, 9.4, 2.7, 4.1]), (false, [4.2, 9.4, 4.4, 20.4, 19.7, 20.2, 19.8, 9.2]), (false, [9.2, 13.2, 14.9, 13])]
         case .globe: return [Mark.ring(12, 12, 9), Mark.ring(12, 12, 4.1, 9), (false, [3.2, 12, 20.8, 12]), (false, [5.4, 7.2, 18.6, 7.2]), (false, [5.4, 16.8, 18.6, 16.8])]
         case .book: return [(false, [4, 5, 11.8, 6.2, 12, 19.6, 4, 18.4, 4, 5]), (false, [20, 5, 12.2, 6.2, 12, 19.6, 20, 18.4, 20, 5])]
         case .star: return [(false, [12, 3, 14.8, 9, 21.2, 9.6, 16.4, 14, 17.8, 20.4, 12, 17.2, 6.2, 20.4, 7.6, 14, 2.8, 9.6, 9.2, 9, 12, 3])]

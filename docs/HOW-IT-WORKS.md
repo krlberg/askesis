@@ -7,7 +7,7 @@
 | **Date** (default) | Timelock encryption with [drand](https://drand.love), a public randomness network run by independent organisations. The value that completes the key is only published at that time. A puzzle as long as the lock always comes with it, as a way in if drand ever disappears. |
 | **Puzzle only** | An RSW time-lock puzzle: a long chain of squarings that can't be split between computers. It counts days of computing, not days on the calendar. No drand. |
 
-**The archive.** Every lock with a puzzle leaves a copy of it in `Askesis/Archive/Puzzles` in Documents, iCloud Drive and your backup folders, sorted into Passwords, Mac, iPhone and iPad. Open it from the box at the top of the window, or File, Open Archive. Askesis never removes anything there. A copy opens no sooner than the lock: it takes the same computing. A plain timer has no puzzle, and a lock held by another tool isn't copied. Older seals may have a date and no puzzle; they open as before.
+**The archive.** Every lock with a puzzle leaves a copy of it in `Askesis/Archive/Puzzles` in Documents, iCloud Drive and your backup folders, sorted into Passwords, Mac, iPhone and iPad. Open it from the menu bar: File, Open Archive. Askesis never removes anything there. A copy opens no sooner than the lock: it takes the same computing. A plain timer has no puzzle, and a lock held by another tool isn't copied. Older seals may have a date and no puzzle; they open as before.
 
 A puzzle starts only when you ask, and the Mac works on it in the background. Next to it is a timer: **Pause** keeps everything, **Stop** sets the timer back to zero but keeps the work, and **Reset** throws the work away.
 
