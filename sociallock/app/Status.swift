@@ -13,6 +13,7 @@ struct AccountInfo: Decodable, Hashable {
     var mailbox: String?
     var provider: String?
     var label: String?
+    var icon: String?
     var stage: String?
     var vault: String?       // its own vault (own-<account>), if it has its own date
     var unlockTs: Double?    // that vault's date (an estimate for a puzzle)
@@ -27,7 +28,7 @@ struct AccountInfo: Decodable, Hashable {
     var note = false         // its recovery phrase or backup codes are saved (encrypted, not sealed)
 
     enum CodingKeys: String, CodingKey {
-        case login, site, passwords, other, confirmed, locked_at, role, mailbox, provider, label, stage, vault, unlock_ts
+        case login, site, passwords, other, confirmed, locked_at, role, mailbox, provider, label, icon, stage, vault, unlock_ts
         case plain, method, puzzle_progress, is_open, plain_older, solving, puzzle_days, note, timer
     }
 
@@ -45,6 +46,7 @@ struct AccountInfo: Decodable, Hashable {
         mailbox = try c.decodeIfPresent(String.self, forKey: .mailbox)
         provider = try c.decodeIfPresent(String.self, forKey: .provider)
         label = try c.decodeIfPresent(String.self, forKey: .label)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon)
         stage = try c.decodeIfPresent(String.self, forKey: .stage)
         vault = try c.decodeIfPresent(String.self, forKey: .vault)
         unlockTs = try c.decodeIfPresent(Double.self, forKey: .unlock_ts)

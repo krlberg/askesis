@@ -488,7 +488,7 @@ def answer(st: State, path: str, body: dict):
         verified = len(v.mirror())
         return dict(status(st), verified=verified)
     if path == "account":  # non-secret facts: login, mailbox or social, which mailbox it uses
-        fields = {k: body[k] for k in ("login", "site", "role", "mailbox", "provider", "label", "stage") if k in body}
+        fields = {k: body[k] for k in ("login", "site", "role", "mailbox", "provider", "label", "stage", "icon") if k in body}
         v.set_meta(body.get("account", ""), **fields)
         v.mirror()  # the copies carry the account list too
         return status(st)

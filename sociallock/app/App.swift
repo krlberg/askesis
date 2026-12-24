@@ -26,10 +26,38 @@ struct AskesisApp: App {
         .windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("Add Website…") {
+                    guard delegate.model.unlocked, delegate.model.main.exists, !delegate.model.anySheetOpen else { return }
+                    delegate.model.tab = "passwords"
+                    delegate.model.addingAccount = true
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                Button("Add Mailbox…") {
+                    guard delegate.model.unlocked, delegate.model.main.exists, !delegate.model.anySheetOpen else { return }
+                    delegate.model.tab = "passwords"
+                    delegate.model.addingMailbox = true
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                Divider()
                 // Menu commands don't follow the app's state, so this is always enabled; with nothing to
                 // archive, the app just says so.
                 Button("Open Archive") { delegate.model.openArchive() }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Start Over…") { delegate.model.askStartOver = true }
+            }
+            CommandGroup(after: .toolbar) {
+                Button("Passwords") { delegate.model.selectTab("passwords") }.keyboardShortcut("1", modifiers: .command)
+                Button("Mac") { delegate.model.selectTab("mac") }.keyboardShortcut("2", modifiers: .command)
+                Button("iPhone") { delegate.model.selectTab("iphone") }.keyboardShortcut("3", modifiers: .command)
+                Button("iPad") { delegate.model.selectTab("ipad") }.keyboardShortcut("4", modifiers: .command)
+                Divider()
+                Button("Previous Tab") { delegate.model.stepTab(-1) }.keyboardShortcut("[", modifiers: .command)
+                Button("Next Tab") { delegate.model.stepTab(1) }.keyboardShortcut("]", modifiers: .command)
+                Divider()
+                Button("Refresh") {
+                    guard delegate.model.unlocked else { return }
+                    Task { await delegate.model.refresh() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
             }
             CommandGroup(after: .appSettings) {
                 Button("Lock Askesis") { delegate.model.lock() }.keyboardShortcut("l", modifiers: [.command, .control])

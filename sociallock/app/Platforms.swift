@@ -11,6 +11,7 @@ struct Platform {
     let passwordWhere: String
     let site: String
     var look: String?  // drawn like this one: a second account on a site that has a drawing
+    var icon: String?  // custom icon picked by the user: an emoji, or "mark:<name>"
 
     static let socialOrder = ["discord", "instagram", "linkedin", "tiktok", "reddit", "x"]
     static let order = socialOrder + ["proton"]
@@ -45,19 +46,27 @@ struct Platform {
 
     /// The service behind an account: a second Proton mailbox ("proton2") is still Proton.
     static func forAccount(_ key: String, _ info: AccountInfo?) -> Platform {
-        if let p = info?.provider, let known = all[p] { return known }
-        if info?.role == "mailbox", all[key] == nil { return all["mail"]! }
+        let icon = info?.icon.flatMap { $0.isEmpty ? nil : $0 }
+        if let p = info?.provider, let known = all[p] {
+            var out = known; out.icon = icon; return out
+        }
+        if info?.role == "mailbox", all[key] == nil {
+            var out = all["mail"]!; out.icon = icon; return out
+        }
         let base = of(key), site = info?.site ?? ""
         let label = info?.label ?? ""
-        if label.isEmpty && (site.isEmpty || site == base.site) { return base }
-        return base.named(label.isEmpty ? base.label : label, site: site)
+        if label.isEmpty && (site.isEmpty || site == base.site) {
+            var out = base; out.icon = icon; return out
+        }
+        return base.named(label.isEmpty ? base.label : label, site: site, icon: icon)
     }
 
     /// The same one under the name and address you gave it.
-    func named(_ name: String, site address: String) -> Platform {
+    func named(_ name: String, site address: String, icon customIcon: String? = nil) -> Platform {
         let known = Self.all.values.first { !$0.site.isEmpty && $0.site == address }
         return Platform(key: key, label: name, monogram: String(name.prefix(1)).uppercased(), mailbox: mailbox, vault: vault,
-                        passwordWhere: known?.passwordWhere ?? passwordWhere, site: address.isEmpty ? site : address, look: known?.key)
+                        passwordWhere: known?.passwordWhere ?? passwordWhere, site: address.isEmpty ? site : address,
+                        look: known?.key, icon: customIcon ?? icon)
     }
 
     /// "https://www.Forum.example.com/login?x=1" -> "forum.example.com". Empty if it isn't an address.
