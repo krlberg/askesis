@@ -366,7 +366,7 @@ struct MarkShape: Shape {
         for (i, s) in mark.strokes.enumerated() {
             let p = stride(from: 0, to: s.p.count - 1, by: 2).map { CGPoint(x: r.minX + s.p[$0] * k, y: r.minY + s.p[$0 + 1] * k) }
             let line = Stroke.through(p, curved: s.curved), n = seed &+ UInt64(i) &* 11
-            out.addPath(Stroke.ribbon(line, width: w, seed: n, wobble: 0.35 * k))
+            out.addPath(Stroke.ribbon(line, width: w, seed: mark == .dots ? seed : n, wobble: mark == .dots ? 0 : 0.35 * k))  // three dots alike
             if k > 1.2 { out.addPath(Stroke.ribbon(line, width: w * 0.5, seed: n &+ 3, wobble: 1.1 * k)) }
         }
         return out
@@ -445,7 +445,9 @@ struct PencilButton: ButtonStyle {
                     case .link:
                         Rule(width: hot ? 1.8 : 1.1, seed: seed).fill(Ink.lead).frame(height: 4).frame(maxHeight: .infinity, alignment: .bottom)
                     case .bare:
-                        Boil(on: hot) { MarkShape(mark: .circle, seed: seed &+ $0).fill(Ink.paleLead) }.opacity(hot ? 1 : 0)
+                        Boil(on: hot) { MarkShape(mark: .circle, seed: seed &+ $0).fill(Ink.paleLead) }
+                            .aspectRatio(1, contentMode: .fit)  // in the middle, however wide the button is
+                            .opacity(hot ? 1 : 0)
                     }
                 }
                 .opacity(enabled ? 1 : 0.5)
