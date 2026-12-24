@@ -39,9 +39,9 @@ struct AskesisApp: App {
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 Divider()
+                Button("Open Archive") { delegate.model.openArchive() }.keyboardShortcut("a", modifiers: [.command, .shift])
                 // Menu commands don't follow the app's state, so this is always enabled; with nothing to
                 // archive, the app just says so.
-                Button("Open Archive") { delegate.model.openArchive() }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Start Over…") { delegate.model.askStartOver = true }
             }
             CommandGroup(after: .toolbar) {

@@ -88,7 +88,7 @@ They use throwaway folders and accounts, a pretend hosts file and a throwaway ap
 
 ```bash
 swiftc -O -swift-version 5 sociallock/app/VaultCrypto.swift sociallock/app/Crypt/main.swift -o bin/askesis-crypt
-for t in protect offloaded safety dates ui e2e phone others mac mac_seals; do python3 tests/test_$t.py; done
+for t in protect offloaded safety dates archive ui e2e phone others mac mac_seals; do python3 tests/test_$t.py; done
 (cd sociallock/tube && go test .)
 ```
 
@@ -101,8 +101,9 @@ for t in protect offloaded safety dates ui e2e phone others mac mac_seals; do py
 | `sociallock/ui.py` | The private pipe between the app and the engine (no network port) |
 | `sociallock/phone.py` | iPhone and iPad locks |
 | `sociallock/others.py` | Shows locks that other tools hold, and works on their puzzles |
+| `sociallock/archive.py` | The archive with every lock's puzzle |
 | `sociallock/mac.py` | Mac profiles and locks |
 | `sociallock/macguard.py` | The background service that does the blocking |
 | `sociallock/tube/` | The YouTube filter and the web filter (Go, standard library only) |
-| `sociallock/app/` | The SwiftUI app; `Pencil.swift` draws every line in it, `Epictetus.swift` moves him, `Scenery.swift` is the paper and the sea |
+| `sociallock/app/` | The SwiftUI app; `Pencil.swift` draws every line in it, `Epictetus.swift` moves him, `BigLock.swift` is the lock that shuts and opens, `Scenery.swift` is the paper and the sea |
 | `tests/` | End-to-end checks |

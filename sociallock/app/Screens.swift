@@ -69,7 +69,7 @@ struct RootView: View {
     }
 }
 
-/// The top of the page: the parts of the app, the one you're on underlined, and + to add something.
+/// The top of the page: the parts of the app, the one you're on highlighted, and the archive.
 struct TopBar: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
@@ -83,19 +83,9 @@ struct TopBar: View {
         }
         .frame(height: 54)
         .overlay(alignment: .trailing) {
-            HStack(spacing: 15) {
-                Button { model.openArchive() } label: { MarkView(mark: .archive, size: 19) }
-                    .buttonStyle(.bare).help("Open Archive: the puzzle of every lock so far, in the Finder").accessibilityLabel("Open Archive")
-                if passwords {
-                    Menu {
-                        Button("Add Website…") { model.addingAccount = true }
-                        Button("Add Mailbox…") { model.addingMailbox = true }
-                    } label: { MarkView(mark: .plus, size: 18) }
-                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.bare).fixedSize()
-                    .help("Add a website or a mailbox").accessibilityLabel("Add")
-                }
-            }
-            .padding(.trailing, 26)
+            Button { model.openArchive() } label: { MarkView(mark: .archive, size: 19) }
+                .buttonStyle(.bare).help("Open Archive: the puzzle of every lock so far, in the Finder").accessibilityLabel("Open Archive")
+                .padding(.trailing, 26)
         }
     }
 
@@ -150,18 +140,11 @@ struct HomeView: View {
             Section { TabHeader(title: "Askesis", text: "From the Greek ἄσκησις, “training”: holding back from what is quick and easy.") }
             Section("Email") {
                 ForEach(mail, id: \.self) { key in AccountRow(key: key) }
+                AddLine(title: "Add a Mailbox…") { model.addingMailbox = true }
             }
             Section {
                 ForEach(v.socialKeys, id: \.self) { key in AccountRow(key: key) }
-                Button { model.addingAccount = true } label: {
-                    HStack(spacing: 13) {
-                        MarkView(mark: .plus, size: 19).frame(width: 27)
-                        Text("Add a Website…").font(.text(16.5))
-                        Spacer()
-                    }
-                    .foregroundStyle(Ink.soft).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                AddLine(title: "Add a Website…") { model.addingAccount = true }
             } header: {
                 Text("Websites")
             } footer: {
@@ -171,6 +154,23 @@ struct HomeView: View {
             }
             Section { SavedLine() }
         }
+    }
+}
+
+/// The last line of a list: one more.
+private struct AddLine: View {
+    let title: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 13) {
+                MarkView(mark: .plus, size: 19).frame(width: 27)
+                Text(title).font(.text(16.5))
+                Spacer()
+            }
+            .foregroundStyle(Ink.soft).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
