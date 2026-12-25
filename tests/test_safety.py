@@ -180,6 +180,15 @@ def main():
     core.Vault("own-length").create(time.time() + 5 * 86400, method="both")
     core.make_puzzle = make
     ok(len(asked) == 1 and abs(asked[0] - 5) < 0.01, "a backup puzzle is as long as the lock unless you choose")
+    print("the numbers in a puzzle")
+    primes = [core._prime(1024) for _ in range(4)]
+    ok(len(set(primes)) == 4 and all(p.bit_length() == 1024 and core._is_prime(p) for p in primes), "openssl finds big primes, a new one each time")
+    real, core.OPENSSL = core.OPENSSL, "/nowhere/openssl"
+    ok(core._is_prime(core._prime(512)), "and without openssl they're still found")
+    core.OPENSSL = real
+    rate = core.measure_rate()
+    ok(rate >= core.FALLBACK_RATE, "a puzzle never counts on less than the fixed speed")
+
     print(f"\nALL {n} SAFETY CHECKS PASSED")
 
 

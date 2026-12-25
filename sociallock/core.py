@@ -417,6 +417,12 @@ def _is_prime(n: int, rounds: int = 40) -> bool:
 
 
 def _prime(bits: int) -> int:
+    try:  # the same openssl that makes the vault's key; Python alone needs about half a second for each
+        c = int(ssl(["prime", "-generate", "-bits", str(bits)]))
+        if c.bit_length() == bits and _is_prime(c):
+            return c
+    except (SocialLockError, ValueError, OSError):
+        pass
     while True:
         c = secrets.randbits(bits) | (1 << (bits - 1)) | 1
         if _is_prime(c):
@@ -435,16 +441,19 @@ def _squarer(n: int):
         return int, (lambda v: v * v % n), False
 
 
-def measure_rate(seconds: float = 3.0) -> float:
-    """Squarings per second, assuming the fast gmpy2 library (so installing it can't shortcut the wait)."""
+def measure_rate(windows: int = 4, seconds: float = 0.1) -> float:
+    """Squarings per second, assuming the fast gmpy2 library (so installing it can't shortcut the wait). The best of a
+    few short runs: something else running at that moment can't make the puzzle shorter."""
     n = secrets.randbits(2048) | (1 << 2047) | 1
     mpz, sq, fast = _squarer(n)
-    x, done, t0 = mpz(3), 0, time.perf_counter()
-    while time.perf_counter() - t0 < seconds:
-        for _ in range(20_000):
-            x = sq(x)
-        done += 20_000
-    rate = done / (time.perf_counter() - t0)
+    x, rate = mpz(3), 0.0
+    for _ in range(windows):
+        done, t0 = 0, time.perf_counter()
+        while time.perf_counter() - t0 < seconds:
+            for _ in range(2_000):
+                x = sq(x)
+            done += 2_000
+        rate = max(rate, done / (time.perf_counter() - t0) * 1.02)
     return max(rate if fast else rate * 4.4, FALLBACK_RATE)
 
 
