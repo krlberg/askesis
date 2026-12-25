@@ -1478,33 +1478,43 @@ _uploads: Dict[str, tuple] = {}  # path -> (that version of the file, what macOS
 
 
 def icloud_upload_state(path: Path) -> str:
-    """Asking macOS takes about 0.05 s a file, so the answer is kept: for good once this version of the file is
-    uploaded, for a few seconds while it isn't."""
-    try:
-        s = path.stat()
-        version = (s.st_ino, s.st_mtime_ns, s.st_size)
-    except OSError:
-        return "unknown"
-    if is_offloaded(path, s):
-        return "uploaded"
-    before = _memory().get(str(path))
-    if before and before[3] and before[:2] == [s.st_mtime_ns, s.st_size]:
-        return "uploaded"
-    known = _uploads.get(str(path))
-    if known and known[0] == version and (known[1] == "uploaded" or time.monotonic() - known[2] < 10):
-        return known[1]
-    state = _ask_icloud(path)
-    _uploads[str(path)] = (version, state, time.monotonic())
-    if state == "uploaded" and before and before[:2] == [s.st_mtime_ns, s.st_size]:
-        _remember(path, s, before[2], True)
-    return state
+    return icloud_upload_states([path])[0]
 
 
-def _ask_icloud(path: Path) -> str:
+def icloud_upload_states(paths: List[Path]) -> List[str]:
+    """Asking macOS starts a program (0.05 s), so it's asked about all of them at once, and the answer is kept: for good
+    once this version of the file is uploaded, for a few seconds while it isn't."""
+    out: Dict[Path, str] = {}
+    ask: List[tuple] = []
+    for path in paths:
+        try:
+            s = path.stat()
+            version = (s.st_ino, s.st_mtime_ns, s.st_size)
+        except OSError:
+            out[path] = "unknown"
+            continue
+        before = _memory().get(str(path))
+        known = _uploads.get(str(path))
+        if is_offloaded(path, s) or (before and before[3] and before[:2] == [s.st_mtime_ns, s.st_size]):
+            out[path] = "uploaded"
+        elif known and known[0] == version and (known[1] == "uploaded" or time.monotonic() - known[2] < 10):
+            out[path] = known[1]
+        else:
+            ask.append((path, s, version, before))
+    if ask:
+        for (path, s, version, before), state in zip(ask, _ask_icloud([str(a[0]) for a in ask])):
+            out[path] = state
+            _uploads[str(path)] = (version, state, time.monotonic())
+            if state == "uploaded" and before and before[:2] == [s.st_mtime_ns, s.st_size]:
+                _remember(path, s, before[2], True)
+    return [out[p] for p in paths]
+
+
+def _ask_icloud(paths: List[str]) -> List[str]:
     js = """
 ObjC.import('Foundation');
-function run(argv) {
-  const url = $.NSURL.fileURLWithPath(argv[0]);
+function state(p) {
+  const url = $.NSURL.fileURLWithPath(p);
   function get(k) { const r = Ref(); url.getResourceValueForKeyError(r, k, null); return r[0]; }
   const up = get('NSURLUbiquitousItemIsUploadedKey'), ing = get('NSURLUbiquitousItemIsUploadingKey');
   const err = get('NSURLUbiquitousItemUploadingErrorKey');
@@ -1512,13 +1522,16 @@ function run(argv) {
   if (up && ObjC.unwrap(up)) return 'uploaded';
   if (ing && ObjC.unwrap(ing)) return 'uploading';
   return 'waiting to upload';
-}"""
+}
+function run(argv) { return JSON.stringify(argv.map(state)); }"""
     try:
-        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js, str(path)],
-                           capture_output=True, text=True, timeout=15)
-        return r.stdout.strip() or "unknown"
-    except Exception:
-        return "unknown"
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js, *paths], capture_output=True, text=True, timeout=15)
+        states = json.loads(r.stdout)
+        if len(states) == len(paths):
+            return [str(x) for x in states]
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    return ["unknown"] * len(paths)
 
 
 README = """Askesis vault "{name}" - DO NOT DELETE THIS FOLDER (copies: Mac, ~/Documents, iCloud Drive)

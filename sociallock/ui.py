@@ -20,7 +20,6 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 
@@ -159,9 +158,7 @@ def status(st: State) -> dict:
     others = [x for name, x in st.vaults.items() if x is not v and not name.startswith(core.OWN_PREFIX)]
     owns = own_vaults(st)
     files = [f for x in [v, *others, *owns] if x.exists for f in x.icloud_files()]
-    if files:  # all at once: one after the other they would hold up the window
-        with ThreadPoolExecutor(4) as pool:
-            list(pool.map(core.icloud_upload_state, files))
+    core.icloud_upload_states(files)  # all at once: one after the other they would hold up the window
     own_status = {x.name: vault_status(x) for x in others + owns}
     if v.exists:
         s = v.status()
