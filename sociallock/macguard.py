@@ -255,10 +255,7 @@ def rules(st: dict) -> dict:
 
 # ------------------------------------------------------------------------------------------------ websites
 def _names(sites: list) -> list:
-    out = []
-    for s in sites:
-        out += [n for n in ([s] + ([f"www.{s}", f"m.{s}"] if s.count(".") == 1 else [])) if n not in out]
-    return out
+    return list(dict.fromkeys(n for s in sites for n in ([s] + ([f"www.{s}", f"m.{s}"] if s.count(".") == 1 else []))))
 
 
 def hosts_lines(r: dict) -> list:
