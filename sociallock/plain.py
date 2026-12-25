@@ -62,11 +62,11 @@ def _no(x):
     raise ValueError("not allowed")
 
 
-def _load(f: Path, fetch: bool = False) -> dict:
+def _load(f: Path, fetch: bool = False, first: Optional[Path] = None) -> dict:
     """Strict: a damaged or hostile file raises ValueError here instead of upsetting something later. `fetch`: download it
     if it's only in iCloud and this Mac doesn't have the same file."""
     try:
-        d = json.loads(core.read_copy(f, places()[0] / f.name, fetch).decode(), parse_constant=_no)
+        d = json.loads(core.read_copy(f, (first or places()[0]) / f.name, fetch).decode(), parse_constant=_no)
     except RecursionError:
         raise ValueError("nested too deeply")
     if not isinstance(d, dict):
@@ -426,8 +426,8 @@ def _scan(vault: Optional[str] = "", fetch: bool = False) -> List[Tuple[Path, st
     """(place, file name, record) of every encrypted file that belongs to this vault (None: to any vault)."""
     h = header()
     vault = h["vault_id"] if vault == "" and h else vault
-    out = []
-    for p in places():
+    out, all_places = [], places()
+    for p in all_places:
         try:
             names = _names(p)
         except OSError:
@@ -436,7 +436,7 @@ def _scan(vault: Optional[str] = "", fetch: bool = False) -> List[Tuple[Path, st
             if not n.endswith(".askesis"):
                 continue
             try:
-                r = _load(p / n, fetch)
+                r = _load(p / n, fetch, all_places[0])
                 if ((vault is None or r["vault_id"] == vault) and _uuid(r["vault_id"]) and core.NAME_RE.fullmatch(r["account"])
                         and type(r["created"]) is int and 0 <= r["created"] < 10**14
                         and re.fullmatch(r"[0-9a-f]{32}", r["id"]) and _b64(r["data"])):
@@ -460,9 +460,9 @@ def _decrypt(recs: List[dict], key: Optional[str] = None) -> List[Optional[str]]
     return out
 
 
-def _good() -> Dict[str, Tuple[dict, str]]:
+def _good(found: Optional[List[Tuple[Path, str, dict]]] = None) -> Dict[str, Tuple[dict, str]]:
     """Every version that decrypts, from whichever place has an undamaged copy: id -> (record, password)."""
-    recs = [r for _, _, r in _scan()]
+    recs = [r for _, _, r in (_scan() if found is None else found)]
     gone = _deleted()
     return {r["id"]: (r, pw) for r, pw in zip(recs, _decrypt(recs)) if pw is not None and r["id"] not in gone}
 
@@ -541,10 +541,18 @@ def read(account: str, index: int = 0) -> Optional[str]:
     return h[index] if 0 <= index < len(h) else None
 
 
-def count_older(account: str) -> int:
-    """How many versions there are besides the current one (known without unlocking)."""
-    gone = _deleted()
-    n = len({r["id"] for _, _, r in _scan() if r["account"] == account and r["id"] not in gone})
+def versions() -> Dict[str, int]:
+    """How many encrypted versions each account has (known without unlocking). One look at the files for all of them."""
+    gone, ids = _deleted(), {}
+    for _, _, r in _scan():
+        if r["id"] not in gone:
+            ids.setdefault(r["account"], set()).add(r["id"])
+    return {a: len(x) for a, x in ids.items()}
+
+
+def count_older(account: str, kept: Optional[Dict[str, int]] = None) -> int:
+    """How many versions there are besides the current one. `kept`: versions(), when asking about many accounts."""
+    n = (versions() if kept is None else kept).get(account, 0)
     if n:
         return n - 1
     return max(0, len(_txt_history(account)) - 1)
@@ -552,8 +560,7 @@ def count_older(account: str) -> int:
 
 def accounts() -> List[str]:
     """Accounts with at least one encrypted password."""
-    gone = _deleted()
-    return sorted({r["account"] for _, _, r in _scan() if r["id"] not in gone})
+    return sorted(versions())
 
 
 def delete(account: str, passwords: List[str]) -> bool:
@@ -584,14 +591,17 @@ def delete(account: str, passwords: List[str]) -> bool:
 def sync() -> int:
     """Puts every good version in every place: fills gaps, repairs damaged copies, removes what was sealed since.
     Never replaces a good file. Returns how many files were written."""
-    good, gone, n = _good(), _deleted(), 0
+    listed = {}  # before the scan: a file that arrives in between counts as there, not as damaged
     for p in places():
         try:
-            names = _names(p)
+            listed[p] = _names(p)
         except OSError:
             continue
+    found = _scan()
+    good, gone, n = _good(found), _deleted(), 0
+    for p, names in listed.items():
         have = set()
-        for q, name, r in _scan():
+        for q, name, r in found:
             if q != p:
                 continue
             if r["id"] in gone:
@@ -606,6 +616,11 @@ def sync() -> int:
                 name = _file(r)
                 if name in names and core.is_offloaded(p / name):
                     continue  # it's in iCloud; it gets read in the background and looked at next time
+                try:
+                    if _load(p / name) == r:
+                        continue  # it has just come from iCloud
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
                 if name in names:  # the damaged one stays, out of the way
                     try:
                         os.replace(p / name, p / (name + ".damaged"))
@@ -709,6 +724,8 @@ def migrate() -> dict:
         x = found.setdefault((account, v), {"t": t, "older": older, "files": []})
         x["t"], x["older"] = min(x["t"], t), x["older"] and older
         x["files"].append(f)
+    if not found:  # nearly always: they were encrypted long ago
+        return {"encrypted": 0, "readable_left": readable_left(), "unchecked": unreadable()}
     moved, done = 0, []
     good = _good()
     had = {r["account"] for r, _ in good.values()}  # (an unknown password on a returning drive becomes an older version)

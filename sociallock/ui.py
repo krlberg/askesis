@@ -177,11 +177,11 @@ def status(st: State) -> dict:
                                             method=os_["method"], puzzle_progress=os_["puzzle_progress"],
                                             is_open=os_["open"], solving=os_["solving"], timer=os_["timer"],
                                             puzzle_days=os_["puzzle_days"])
-        kept = plain.accounts()
+        kept = plain.versions()
         for a, info in s["accounts"].items():
             info["note"] = a + NOTE in kept
             if info.get("plain"):
-                info["plain_older"] = plain.count_older(a)
+                info["plain_older"] = plain.count_older(a, kept)
         out.update(s)
         out["has_previous_for"] = list(v.previous.accounts) if v.previous.path.exists() else []
     out["protection"] = {"state": plain.state(), "readable_left": plain.readable_left(), "unchecked": plain.unreadable(),
