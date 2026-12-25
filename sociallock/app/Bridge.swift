@@ -44,7 +44,7 @@ final class Bridge: @unchecked Sendable {
         proc.standardError = FileHandle.standardError
         output.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            if d.isEmpty { return }
+            if d.isEmpty { h.readabilityHandler = nil; return }  // the engine is gone: left in place, macOS calls this again and again
             DispatchQueue.main.async { self?.consume(d) }
         }
         proc.terminationHandler = { [weak self] _ in
