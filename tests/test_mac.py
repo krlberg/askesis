@@ -5,6 +5,7 @@ import os
 import plistlib
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -177,6 +178,7 @@ def main():
     ok(soon(lambda: not subprocess.run(["pgrep", "-f", str(home / "askesis-tube")], capture_output=True).stdout), "the filter stops with the service")
 
     asked = []
+    programs, port = macguard.programs, macguard.TEST_PORT
     macguard.programs, kill = lambda *_: [(999999, "/Applications/Slack.app/Contents/MacOS/Slack")], os.kill
     macguard._bundles["/Applications/Slack.app"], os.kill = "com.tinyspeck.slackmacgap", lambda *a: asked.append(a)
     try:
@@ -186,7 +188,52 @@ def main():
         macguard.close_apps({"com.tinyspeck.slackmacgap": 0}, 1)
         ok(asked == [(999999, signal.SIGTERM)], "outside a test, Slack would be closed")
     finally:
-        os.kill = kill
+        os.kill, macguard.programs, macguard.TEST_PORT = kill, programs, port
+
+    # ---- asking macOS itself instead of ps, lsof and scutil
+    exe, native = str(app / "MacOS/test"), macguard.native
+    ps = lambda pid: subprocess.run(["/bin/ps", "-ww", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()  # noqa: E731
+    run = subprocess.Popen([exe])
+    turn = subprocess.Popen(["/bin/sh", "-c", 'read x; exec "$0"', exe], stdin=subprocess.PIPE)
+    try:
+        time.sleep(0.2)
+        for _ in range(3):  # known for good after two looks
+            seen = dict(native.programs())
+        ok(seen[run.pid] == ps(run.pid) == exe and seen[turn.pid] == ps(turn.pid) == "/bin/sh", "it names programs like ps does")
+        turn.stdin.write(b"\n")
+        turn.stdin.close()
+        ok(soon(lambda: dict(native.programs())[turn.pid] == exe, 5), "a known program that turns into a blocked app is noticed")
+    finally:
+        for x in (run, turn):
+            x.kill()
+            x.wait()
+    ok(not {run.pid, turn.pid} & set(dict(native.programs())), "and one that has ended isn't listed")
+    with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname()) as c, socket.socket(socket.AF_INET, socket.SOCK_DGRAM):
+        me, real, lib = [os.getpid()], native.connections, native.lib
+        mine_now = real(me)
+        ok((os.getpid(), *c.getpeername()) in mine_now and len(mine_now) == 1, "it finds a connection, and only connections")
+        native.connections = lambda pids: None
+        ok(sorted(macguard.connections(me)) == sorted(mine_now), "the same ones as lsof")
+        del native.connections
+
+        class Broken:
+            """macOS, but one question goes wrong."""
+            def __init__(self, name):
+                self.name = name
+
+            def __getattr__(self, name):
+                return (lambda *a: 0) if name == self.name else getattr(lib, name)
+        for name in ("proc_pidinfo", "proc_pidfdinfo"):
+            native.lib = Broken(name)
+            ok(native.connections(me) is None and macguard.connections(me) == mine_now, f"when {name} fails, lsof is asked")
+        ok(native.programs() is not None, "(the list of programs doesn't need that one)")
+        native.lib = Broken("proc_pidinfo")
+        ok(native.programs() is None and os.getpid() in dict(macguard.programs()), "when the list of programs fails, ps is asked")
+        native.lib = None
+        ok(os.getpid() in dict(macguard.programs()) and macguard.connections(me) == mine_now, "and without any of it, both are")
+        native.lib = lib
+    said = macguard.dict_of(subprocess.run(["/usr/sbin/scutil", "--proxy"], capture_output=True, text=True).stdout)
+    ok(native.proxies() is not None and {k: v for k, v in native.proxies().items() if k in said} == said, "the proxy settings are what scutil says")
 
     # ---- the clock
     t = [1000.0, 50.0]

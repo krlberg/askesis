@@ -24,6 +24,9 @@ Honest limit: whoever has the Mac's admin password can stop a root service. This
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
+import functools
 import hashlib
 import ipaddress
 import json
@@ -35,12 +38,13 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-VERSION = 4
+VERSION = 5
 ENV = os.environ.get
 LABEL = "local.askesis.guard"
 HOME = Path(ENV("ASKESIS_GUARD_HOME", "/Library/Application Support/Askesis"))
@@ -434,6 +438,7 @@ def bundle_id(app: str) -> str:
     return _bundles[app]
 
 
+@functools.lru_cache(maxsize=4096)
 def bundles_of(path: str) -> list:
     """The apps a program belongs to: itself, and any app it sits inside."""
     out, i = [], path.find(".app/")
@@ -443,7 +448,133 @@ def bundles_of(path: str) -> list:
     return out
 
 
+class Native:
+    """Asks macOS itself what `ps`, `lsof` and `scutil` would say, without starting them. None: ask them after all."""
+
+    def __init__(self):
+        self.known: dict = {}
+        self.buf, self.args = ctypes.create_string_buffer(4096), ctypes.create_string_buffer(1 << 20)
+        try:
+            self.lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+            self.lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        except (OSError, AttributeError):
+            self.lib = None
+
+    def programs(self) -> list | None:
+        """[(pid, path)]. A program is looked at when it's new or has become another one (then its version is another), and
+        once more in the next round, in case it was only just starting."""
+        try:
+            pids = (ctypes.c_int * (self.lib.proc_listallpids(None, 0) + 500))()
+            count = self.lib.proc_listallpids(pids, ctypes.sizeof(pids))
+            if count >= len(pids):
+                return None  # there may be more
+            ask, buf, was, now = self.lib.proc_pidinfo, self.buf, self.known, {}
+            for pid in pids[:count]:
+                if ask(pid, 17, 0, buf, 56) != 56:  # which program this is: PROC_PIDUNIQIDENTIFIERINFO
+                    if pid and ask(pid, 17, 1, buf, 56) != 56 and not self.gone(pid):  # with 1, it also answers for one that has ended
+                        return None
+                    continue
+                mark = buf.raw[16:36]
+                old = was.get(pid)
+                now[pid] = old if old and old[0] == mark and old[1] and old[2] else (mark, self.path(pid), bool(old and old[0] == mark))
+            self.known = now
+            return [(pid, x[1]) for pid, x in now.items()] if len(now) > 5 else None
+        except (AttributeError, OSError, ValueError, TypeError, ctypes.ArgumentError):
+            return None
+
+    @staticmethod
+    def gone(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+        return False
+
+    def path(self, pid: int) -> str:
+        """The name it was started with, like `ps`. If there's none, where the program is."""
+        name, size = "", ctypes.c_size_t(len(self.args))
+        if self.lib.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, self.args, ctypes.byref(size), None, 0) == 0:  # KERN_PROCARGS2
+            rest = ctypes.string_at(ctypes.addressof(self.args) + 4, max(0, min(size.value - 4, 16384)))
+            name = rest.partition(b"\0")[2].lstrip(b"\0").partition(b"\0")[0].decode("utf-8", "replace").strip()
+        if not name:
+            n = self.lib.proc_pidpath(pid, self.buf, 4096)
+            name = self.buf.raw[:n].decode("utf-8", "replace") if n > 0 else ""
+        return name
+
+    @staticmethod
+    def ask(f, *args) -> tuple:
+        """(the answer, the error): the answer is 0 both when there's nothing and when it went wrong."""
+        ctypes.set_errno(0)
+        return f(*args), ctypes.get_errno()
+
+    def connections(self, pids: list) -> list | None:
+        """[(pid, address, port)] of what's connected or connecting. A question that goes wrong never counts as "none"."""
+        out = []
+        try:
+            info, entry = self.lib.proc_pidinfo, ctypes.create_string_buffer(792)
+            for pid in pids:
+                for flavor, one in ((1, self.lib.proc_pidfdinfo), (14, self.lib.proc_pidfileportinfo)):  # open files, and those in a message
+                    size, table = 512, b""
+                    while True:
+                        table = ctypes.create_string_buffer(size)
+                        got, wrong = self.ask(info, pid, flavor, 0, table, size)
+                        if got < size:
+                            break
+                        size *= 4
+                    if got <= 0:
+                        if (flavor == 1 or wrong) and not self.gone(pid):
+                            return None
+                        continue
+                    for fd, kind in struct.iter_unpack("=iI", table.raw[:got // 8 * 8]):
+                        if kind != 2:  # not a socket
+                            continue
+                        got, wrong = self.ask(one, pid, fd, 3, entry, 792)
+                        if got != 792:
+                            if wrong != errno.EBADF and not self.gone(pid):  # (EBADF: closed since)
+                                return None
+                            continue
+                        raw = entry.raw
+                        if raw[256] != 2:  # not TCP
+                            continue
+                        if raw[344] in (2, 4):  # SYN_SENT, ESTABLISHED
+                            host = socket.inet_ntop(socket.AF_INET, raw[308:312]) if raw[288] & 1 else socket.inet_ntop(socket.AF_INET6, raw[296:312])
+                            out.append((pid, host, int.from_bytes(raw[264:266], "big")))
+            return out
+        except (AttributeError, OSError, ValueError, TypeError, ctypes.ArgumentError):
+            return None
+
+    def proxies(self) -> dict | None:
+        try:
+            if not hasattr(self, "sc"):
+                self.sc = ctypes.CDLL("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration")
+                self.cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+                for f, res, args in ((self.sc.SCDynamicStoreCopyProxies, ctypes.c_void_p, [ctypes.c_void_p]), (self.cf.CFRelease, None, [ctypes.c_void_p]),
+                                     (self.cf.CFPropertyListCreateData, ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_ulong, ctypes.c_void_p]),
+                                     (self.cf.CFDataGetLength, ctypes.c_long, [ctypes.c_void_p]), (self.cf.CFDataGetBytePtr, ctypes.c_void_p, [ctypes.c_void_p])):
+                    f.restype, f.argtypes = res, args
+            d = self.sc.SCDynamicStoreCopyProxies(None)
+            if not d:
+                return None
+            data = self.cf.CFPropertyListCreateData(None, d, 200, 0, None)
+            self.cf.CFRelease(d)
+            if not data:
+                return None
+            raw = ctypes.string_at(self.cf.CFDataGetBytePtr(data), self.cf.CFDataGetLength(data))
+            self.cf.CFRelease(data)
+            return {k: str(int(v)) if isinstance(v, (bool, int)) else v for k, v in plistlib.loads(raw).items() if isinstance(v, (bool, int, str))}
+        except Exception:
+            return None
+
+
+native = Native()
+
+
 def programs(column: str = "comm") -> list:
+    found = native.programs() if column == "comm" else None
+    if found is not None:
+        return found
     try:
         text = subprocess.run(["/bin/ps", "-axwwo", f"pid=,{column}="], capture_output=True, timeout=10).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
@@ -516,7 +647,15 @@ def tool(*cmd, text: str = "") -> str:
 
 def proxies() -> dict:
     """The proxy settings that count right now, whatever set them: System Settings, a VPN or a proxy app."""
-    return dict(re.findall(r"^  (\w+) : (\S+)$", tool(SCUTIL, "--proxy"), re.M))
+    found = native.proxies() if SCUTIL == "/usr/sbin/scutil" else None
+    if found is not None:
+        return found
+    return dict_of(tool(SCUTIL, "--proxy"))
+
+
+def dict_of(text: str) -> dict:
+    """The settings in what scutil prints."""
+    return dict(re.findall(r"^  (\w+) : (\S+)$", text, re.M))
 
 
 def own_proxy(p: dict, filter_at: str) -> str:
@@ -554,7 +693,11 @@ class Network:
                 old[s] = [m[1], m[2] == "Yes"] if m and m[1] != "(null)" and not mine else ["", False]
                 save(self.st)  # before anything changes
             tool(NETWORKSETUP, "-setautoproxyurl", s, url)
-        if proxies().get("ProxyAutoConfigURLString") != url:
+        for _ in range(5):  # it takes macOS a moment
+            if proxies().get("ProxyAutoConfigURLString") == url:
+                break
+            time.sleep(0.1)
+        else:
             self.vpn(url)
         return True
 
@@ -637,18 +780,24 @@ def _electron(fw: Path) -> bool:
 
 def browser_programs() -> dict:
     """Every running part of every browser: {pid: (the app, whether this is the app's main program)}."""
-    out = {}
+    out, known = {}, {}  # each app is looked at once a round, not once for each of its parts
     for pid, path in programs():
         i = path.find(".app/Contents/")
         app = path[:i + 4]
-        if i > 0 and path.startswith(ONLY_UNDER) and not path.startswith("/System/") and (
-                is_browser(app) if not TEST_PORT else bundle_id(app).startswith("local.askesis.test")):
+        if i <= 0 or not path.startswith(ONLY_UNDER) or path.startswith("/System/"):
+            continue
+        if app not in known:
+            known[app] = is_browser(app) if not TEST_PORT else bundle_id(app).startswith("local.askesis.test")
+        if known[app]:
             out[pid] = (app, path.startswith(app + "/Contents/MacOS/"))
     return out
 
 
 def connections(pids: list) -> list:
     """Where these programs are connected to: [(pid, address, port)]."""
+    found = native.connections(pids)
+    if found is not None:
+        return found
     out, pid = [], 0
     if pids:
         for ln in tool("/usr/sbin/lsof", "-nP", "-w", "-a", "-iTCP", "-sTCP:SYN_SENT,ESTABLISHED", "-p", ",".join(map(str, pids)), "-Fpn").splitlines():
