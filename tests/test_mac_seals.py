@@ -12,7 +12,7 @@ def main():
     home = t.set_up()
     state = home / "state.json"
     state.write_text(json.dumps({"watch": str(mac.locks_dir()), "version": 1}))
-    for name in ("date", "puzzle", "both"):
+    for name in ("date", "puzzle", "both", "more"):
         s = mac.save_profile({"name": name, "extras": [{"id": f"{name}.example.com", "name": name, "site": True}]})
     ids = {p["name"]: p["id"] for p in s["profiles"]}
 
@@ -51,6 +51,34 @@ def main():
         guard = t.start_guard()
         time.sleep(0.8)
         ok(not on("puzzle"), "it doesn't come back when the service restarts")
+
+        # ---- a puzzle made longer: it takes both, one after the other, and looks like one
+        ok("isn't on" in refused(mac.lock, ids["more"], 900, method="puzzle", add=True), "a puzzle can only be added to a puzzle lock")
+        mac.lock(ids["more"], 900, method="puzzle")
+        one = row("more")
+        mac.solve(one["lock"])
+        ok(soon(lambda: (row("more")["progress"] or 0) > 0), "it's being solved")
+        mac.solve(row("more")["lock"], "pause")
+        before = row("more")
+        ok("at least 5" in refused(mac.lock, ids["more"], 1, method="puzzle", add=True) and "90 days" in refused(mac.lock, ids["more"], 91 * 86400, method="puzzle", add=True)
+           and refused(mac.lock, ids["more"], float("nan"), method="puzzle", add=True) and refused(mac.lock, ids["more"], 900, add=True), "the limits hold for what's added too")
+        core.os.environ["SOCIALLOCK_PUZZLE_T"] = "1500000"  # five times as long as the first
+        mac.lock(ids["more"], 600, method="puzzle", add=True)
+        core.os.environ["SOCIALLOCK_PUZZLE_T"] = "300000"
+        r, seals = row("more"), [v for v in json.loads(state.read_text())["locks"].values() if v["profile"] == ids["more"]]
+        ok(len(seals) == 2 and r["puzzle"] > 2 * one["puzzle"], "made longer: two puzzles, shown as one")
+        ok(abs(r["progress"] - before["progress"] / 6) < 0.01 and abs(r["since"] - one["since"]) < 0.5 and abs(r["timer"]["spent"] - before["timer"]["spent"]) < 0.2,
+           "what's solved, the timer and the start all still count")
+        mac.solve(r["lock"])
+        ok(row("more")["solving"] and soon(lambda: 0.16 < (row("more").get("progress") or 0) < 1, 60) and len([v for v in json.loads(state.read_text())["locks"].values() if v["profile"] == ids["more"]]) == 2,
+           "past the first puzzle it's still locked, and the progress goes on")
+        mac.solve(row("more")["lock"], "stop")
+        r = row("more")
+        ok(not r["solving"] and r["progress"] > 0.16 and r["timer"]["spent"] == 0 and blocked("more.example.com"), "Stop sets the whole timer to zero and keeps the work")
+        mac.solve(r["lock"], "reset")
+        ok(row("more")["progress"] is None and on("more"), "Reset starts both over")
+        mac.solve(r["lock"])
+        ok(soon(lambda: not on("more"), 60) and soon(lambda: not blocked("more.example.com")), "solving both opens it")
 
         # ---- a date with a puzzle
         ok("shortcut" in refused(mac.lock, ids["both"], 3600, method="both", puzzle=600), "a backup puzzle shorter than the lock is refused")

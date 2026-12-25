@@ -38,7 +38,7 @@ A profile is a list of apps, websites and YouTube rules. Locking it can't be und
 |---|---|
 | None, just a timer | The service counts down and ends the lock. |
 | By date | The key that ends it is time-locked with drand, like a password. The service opens it on the date. A puzzle as long as the lock is a way in too, if drand is gone. |
-| By a puzzle only | The key is inside a puzzle as long as the lock. It starts when you ask. |
+| By a puzzle only | The key is inside a puzzle as long as the lock. It starts when you ask. Making it longer adds a second puzzle, solved after the first; it takes both to open. |
 
 - **One setup.** A small background service runs as root, because only root can block a site for every browser. macOS asks for your password; Askesis never sees it. You can remove the service in the same tab when no lock is on.
 - **Websites** are blocked in `/etc/hosts`, below every browser and extension. Your own lines in that file stay.

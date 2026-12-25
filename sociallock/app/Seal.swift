@@ -60,7 +60,7 @@ struct SealOptions: View {
         if choice.seal {
             Section {
                 PencilPicker(title: "Opens", selection: $choice.method.animation(.smooth(duration: 0.2)),
-                             options: [("both", "On a Date"), ("puzzle", "After a Puzzle Only")])
+                             options: [("both", "On a Date"), ("puzzle", "Just a Puzzle")])
                 if choice.usesDate {
                     DurationPicker(date: $choice.date, start: 0)
                 } else {

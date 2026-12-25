@@ -15,6 +15,7 @@ struct MacProfile: Codable, Identifiable, Hashable {
     var web = false  // adult sites, in every browser
     var icon: String?  // picked by you, see Platform.icon
     var summary: String?
+    var blocks: [String]?  // all of it, by name
     var apps: [String]?
     // While it's locked:
     var since: Double?
@@ -53,7 +54,7 @@ extension MacProfile {
 
 struct MacStatus: Decodable {
     struct Item: Decodable, Identifiable { var key: String; var label: String; var id: String { key } }
-    struct Other: Decodable, Identifiable { var id: String; var name: String; var until: Double; var method: String?; var puzzle: Double?; var progress: Double?; var solving: Bool?; var timer: PuzzleTimer? }  // locks whose profile is gone
+    struct Other: Decodable, Identifiable { var id: String; var name: String; var since: Double?; var until: Double; var method: String?; var puzzle: Double?; var progress: Double?; var solving: Bool?; var timer: PuzzleTimer? }  // locks whose profile is gone
     struct Around: Decodable { var name: String }
     var around: Around?  // a browser that was closed because it went around the web filter
     var service: Bool
@@ -204,7 +205,8 @@ struct MacView: View {
     var body: some View {
         Form {
             if let s = model.mac {
-                let on = s.profiles.filter { $0.since != nil }.sorted { ($0.since ?? 0) < ($1.since ?? 0) }.prefix(2)
+                // Only what has an end to count to: a puzzle lasts until you've solved it.
+                let on = s.profiles.filter { $0.since != nil && $0.method != "puzzle" }.sorted { ($0.since ?? 0) < ($1.since ?? 0) }.prefix(2)
                 Section {
                     TabHeader(title: "Mac", text: on.isEmpty ? "Lock apps, websites and parts of YouTube until a time you choose." : "", holding: .laptop) {
                         HStack(spacing: 14) { ForEach(on) { TimeWithout(profile: $0, size: on.count == 1 ? 150 : 124) } }
@@ -213,23 +215,21 @@ struct MacView: View {
                 if !s.service || s.outdated { setup(s) } else if !model.macTrusted, s.profiles.contains(where: \.filters) { trust }
                 if s.anyLock || !s.guards.isEmpty {
                     Section("Locked Now") {
-                        ForEach(s.profiles.filter { $0.until != nil }) { row($0, s) }
+                        ForEach(s.profiles.filter { $0.until != nil }) { locked($0) }
                         ForEach(s.others) { o in
                             let end = Date(timeIntervalSince1970: o.until)
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack(spacing: 13) { MarkView(mark: .lock, size: 27); LabeledContent {
-                                    if o.method != "puzzle" {
-                                        MacCountdown(end: end, sealed: (o.method ?? "timer") != "timer")
-                                    } else if o.progress == nil {
-                                        StartUnlocking(length: o.puzzle ?? 0) { model.solveMac(o.id, $0) }
-                                    }
-                                } label: {
-                                    Text(o.name)
-                                    Text(SealWords.line(method: o.method, until: end, puzzle: o.puzzle, progress: o.progress, solving: o.solving == true))
-                                } }
+                            LockedRow(name: o.name, text: "", line: [SealWords.line(method: o.method, until: end, puzzle: o.puzzle, progress: o.progress, solving: o.solving == true),
+                                                                     SealWords.since(o.since)].compactMap { $0 }.joined(separator: " ")) {
+                                if o.method != "puzzle" {
+                                    MacCountdown(end: end, sealed: (o.method ?? "timer") != "timer")
+                                } else if o.progress == nil {
+                                    StartUnlocking(length: o.puzzle ?? 0) { model.solveMac(o.id, $0) }
+                                }
+                            } items: {
+                                MoreNote("Its profile is gone, so it can't\nbe made longer.")
+                            } panel: {
                                 if o.method == "puzzle", let done = o.progress, done < 1 {
                                     UnlockPanel(progress: done, solving: o.solving == true, timer: o.timer) { model.solveMac(o.id, $0) }
-                                        .padding(.leading, 40)
                                 }
                             }
                         }
@@ -237,7 +237,7 @@ struct MacView: View {
                             Text("\(name) was closed: it went around the web filter. Turn off the VPN or proxy inside it. One in System Settings, or a VPN app, is fine.")
                                 .foregroundStyle(Ink.soft)
                         }
-                        ForEach(s.guards) { lock in OtherLockRow(lock: lock, drawn: true) { model.mac("other-solve", ["id": lock.id, "do": $0]) } }
+                        ForEach(s.guards) { lock in OtherLockRow(lock: lock) { model.mac("other-solve", ["id": lock.id, "do": $0]) } }
                     }
                 }
                 Section("Profiles") {
@@ -307,44 +307,39 @@ struct MacView: View {
         }
     }
 
-    private func row(_ p: MacProfile, _ s: MacStatus) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            line(p, s)
+    private func locked(_ p: MacProfile) -> some View {
+        LockedRow(name: p.name, text: p.summary ?? "", line: [SealWords.line(method: p.method, until: p.end, puzzle: p.puzzle, progress: p.progress, solving: p.solving == true),
+                                                              SealWords.since(p.since)].compactMap { $0 }.joined(separator: " "),
+                  tile: p.method == "puzzle" ? nil : p.look) {
+            if p.method != "puzzle" {
+                MacCountdown(end: p.end ?? .distantFuture, sealed: p.usesDate)
+            } else if p.progress == nil {
+                StartUnlocking(length: p.puzzle ?? 0) { model.solveMac(p.lock ?? "", $0) }
+            }
+        } items: {
+            items(p)
+        } panel: {
             // Its puzzle, once started. (Of a date with a backup puzzle too, if you asked for that.)
-            if p.until != nil, p.solving == true || p.method == "puzzle" || (p.end ?? .distantFuture) < model.now, let done = p.progress, done < 1 {
+            if p.solving == true || p.method == "puzzle" || (p.end ?? .distantFuture) < model.now, let done = p.progress, done < 1 {
                 UnlockPanel(progress: done, solving: p.solving == true, timer: p.timer) { model.solveMac(p.lock ?? "", $0) }
-                    .padding(.leading, 40)
+            }
+        }
+    }
+
+    private func row(_ p: MacProfile, _ s: MacStatus) -> some View {
+        HStack(spacing: 13) {
+            PlatformTile(platform: p.look, size: 27)
+            LabeledContent {
+                HStack(spacing: 10) {
+                    Button("Lock…") { model.macLocking = p }.disabled(!s.service || s.outdated)
+                    MoreButton(name: p.name) { items(p) }
+                }
+            } label: {
+                Text(p.name)
+                Text(p.summary ?? "")
             }
         }
         .contextMenu { items(p) }
-    }
-
-    private func line(_ p: MacProfile, _ s: MacStatus) -> some View {
-        HStack(spacing: 13) {
-            PlatformTile(platform: p.look, size: 27)
-            about(p, s)
-        }
-    }
-
-    private func about(_ p: MacProfile, _ s: MacStatus) -> some View {
-        LabeledContent {
-            HStack(spacing: 10) {
-                if let end = p.end {
-                    if p.method == "puzzle" {
-                        if p.progress == nil { StartUnlocking(length: p.puzzle ?? 0) { model.solveMac(p.lock ?? "", $0) } }
-                    } else {
-                        MacCountdown(end: end, sealed: p.usesDate)
-                    }
-                } else {
-                    Button("Lock…") { model.macLocking = p }.disabled(!s.service || s.outdated)
-                }
-                MoreButton(name: p.name) { items(p) }
-            }
-        } label: {
-            Text(p.name)
-            Text(p.summary ?? "")
-            if p.until != nil { Text(SealWords.line(method: p.method, until: p.end, puzzle: p.puzzle, progress: p.progress, solving: p.solving == true)) }
-        }
     }
 
     @ViewBuilder private func items(_ p: MacProfile) -> some View {
@@ -394,9 +389,8 @@ struct TimeWithout: View {
         }
     }
 
-    /// Of the time, or of the puzzle if only that opens it.
     private func fraction(_ now: Date) -> Double {
-        guard profile.method != "puzzle", let from = profile.since, let to = profile.until, to > from else { return profile.progress ?? 0 }
+        guard let from = profile.since, let to = profile.until, to > from else { return 0 }
         return (now.timeIntervalSince1970 - from) / (to - from)
     }
 }
@@ -554,19 +548,22 @@ struct MacProfileSheet: View {
 struct MacLockSheet: View {
     @EnvironmentObject var model: AppModel
     let profile: MacProfile
-    @State private var ends = "after"  // a time, or "on" a date
+    @State private var ends = "after"  // a time, "on" a date, or once a "puzzle" is solved
     @State private var minutes = UserDefaults.standard.object(forKey: "macLockMinutes") as? Int ?? 60
     @State private var date = Date().addingTimeInterval(86400)
-    @State var method = "timer"
+    @State var seal = "timer"  // or "both": by date, with a backup puzzle
     @State private var asking = false
 
     private static let most = 90 * 1440
     /// Where the time starts: now, or where the lock that's on would end.
     private var from: Date { max(profile.end ?? .distantPast, Date()) }
     private var longer: Bool { profile.end != nil }
-    private var byDate: Bool { ends == "on" && method != "puzzle" }  // a puzzle has a length, not a date
+    /// Only a puzzle opens it already. Then the only way to make it longer is more puzzle.
+    private var adding: Bool { profile.method == "puzzle" }
+    private var method: String { adding || ends == "puzzle" ? "puzzle" : seal }
+    private var byDate: Bool { !adding && ends == "on" }
     private var until: Date { byDate ? date : from.addingTimeInterval(Double(minutes) * 60) }
-    private var length: Double { max(60, until.timeIntervalSinceNow) }
+    private var length: Double { adding ? (profile.puzzle ?? 0) + Double(minutes) * 60 : max(60, until.timeIntervalSinceNow) }
 
     private var problem: String? {
         if !byDate, minutes < 5 { return "At least 5 minutes." }
@@ -576,35 +573,38 @@ struct MacLockSheet: View {
     var body: some View {
         SheetForm(title: longer ? "Make It Longer" : "Lock \(profile.name)", primary: "Lock…", primaryDisabled: model.busy || problem != nil, action: { asking = true }) {
             Section {
-                if method != "puzzle" {
-                    PencilPicker(title: "Ends", selection: $ends.animation(.smooth(duration: 0.2)), options: [("after", "After a Time"), ("on", "On a Date")])
+                if !adding {
+                    PencilPicker(title: "Ends", selection: $ends.animation(.smooth(duration: 0.2)),
+                                 options: [("after", "After a Time"), ("on", "On a Date"), ("puzzle", "Just a Puzzle")])
                 }
                 if byDate {
                     PencilDate(title: "Until", date: $date, lowest: from.addingTimeInterval(300))
                 } else {
-                    PencilLength(title: longer ? "Add" : "Lock For", minutes: $minutes, most: Self.most, first: true)
+                    PencilLength(title: longer ? "Add" : method == "puzzle" ? "Puzzle" : "Lock For", minutes: $minutes, most: Self.most, first: true)
                 }
-                PencilPicker(title: "Seal", selection: $method.animation(.smooth(duration: 0.2)),
-                             options: [("timer", "None, Just a Timer"), ("both", "By Date"), ("puzzle", "By a Puzzle Only")])
+                if method != "puzzle" {
+                    PencilPicker(title: "Seal", selection: $seal.animation(.smooth(duration: 0.2)), options: [("timer", "None, Just a Timer"), ("both", "By Date")])
+                }
             } footer: {
                 if let problem { Text(problem).foregroundStyle(Ink.red) } else { Text(explanation) }
             }
         }
         .onAppear { if longer { minutes = 60; date = from.addingTimeInterval(86400) } }
-        .confirmationDialog(method == "puzzle" ? "Lock with a puzzle of \(Words.length(length))?" : "Lock until \(Words.when(until))?", isPresented: $asking) {
+        .confirmationDialog(adding ? "Make the puzzle \(Words.length(length)) long?" : method == "puzzle" ? "Lock with a puzzle of \(Words.length(length))?" : "Lock until \(Words.when(until))?", isPresented: $asking) {
             Button("Lock") {
                 var how: [String: Any] = ["method": method]
-                if byDate || longer { how["until"] = until.timeIntervalSince1970 } else { how["seconds"] = Double(minutes) * 60 }
+                if adding { how["add"] = true; how["seconds"] = Double(minutes) * 60 } else if byDate || longer { how["until"] = until.timeIntervalSince1970 } else { how["seconds"] = Double(minutes) * 60 }
                 if !byDate, !longer { UserDefaults.standard.set(minutes, forKey: "macLockMinutes") }  // offered again next time
                 model.lockMac(profile, how, SealWords.locked(until: method == "puzzle" ? nil : until, puzzle: length))
             }
         } message: {
-            Text("You can't end it early. Save your work first: blocked apps will close.")
+            Text(SealWords.blocks(profile.blocks ?? []) + "You can't end it early. Save your work first: blocked apps will close.")
         }
     }
 
     private var explanation: String {
         switch method {
+        case "puzzle" where adding: return "More computing on top of the \(Words.length(profile.puzzle ?? 0)) it takes now. What's solved already still counts."
         case "puzzle": return "That much computing, once you start unlocking. Sleep doesn't count. No date service."
         case "both": return "The key is published on that date, not before. A puzzle as long as the lock is kept too, in case the date service ever stops."
         default: return "Counts down and ends by itself."

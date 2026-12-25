@@ -279,7 +279,8 @@ struct AccountRow: View {
             if info?.method == "puzzle" {
                 let done = Int((info?.puzzleProgress ?? 0) * 100)
                 let long = info?.puzzleDays.map { ": " + Words.length($0 * 86400) } ?? ""
-                return info?.solving == true ? "Unlocking, \(done)% done" : "Puzzle locked\(long)" + (info?.puzzleProgress == nil ? "" : ", paused at \(done)%")
+                let since = SealWords.since(info?.lockedAt?.timeIntervalSince1970).map { ". " + $0.dropLast() } ?? ""
+                return (info?.solving == true ? "Unlocking, \(done)% done" : "Puzzle locked\(long)" + (info?.puzzleProgress == nil ? "" : ", paused at \(done)%")) + since
             }
             return base
         case .todo: return base

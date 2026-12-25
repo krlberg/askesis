@@ -32,7 +32,7 @@ import fcntl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 ENV = os.environ.get
 HOME = Path.home()
@@ -586,7 +586,26 @@ def stop_solver(pid_file: Path) -> None:
         time.sleep(0.05)
 
 
+def puzzles_state(works: List[Tuple[dict, Path]], running: bool) -> dict:
+    """Puzzles that are solved one after the other, as if they were one: their length, how much is done, and the timer."""
+    saved = [_saved_work(p, f) for p, f in works]
+    lengths = [int(p["T"]) / p["rate"] for p, _ in works]
+    out = {"puzzle": max(1, round(sum(lengths))), "progress": None, "timer": None}
+    if not any(saved):
+        return out
+    speeds = [r for r in (_number(s.get("rate")) for s in saved if s) if r]
+    left = sum((int(p["T"]) - (s["done"] if s else 0)) / (speeds[-1] if speeds else p["rate"]) for (p, _), s in zip(works, saved))
+    spent = sum(_number(s.get("spent")) or 0.0 for s in saved if s)
+    last = max((_number(s.get("saved")) or 0.0 for s in saved if s), default=0.0)
+    return dict(out, progress=sum(s["done"] for s in saved if s) / sum(int(p["T"]) for p, _ in works),
+                timer={"spent": spent, "from": round(last - spent) if running and last else None, "left": max(0, round(left))})
+
+
 def halt_solver(do: str, puzzle: dict, progress_file: Path, pid_file: Path) -> None:
+    halt_solvers(do, [(puzzle, progress_file)], pid_file)
+
+
+def halt_solvers(do: str, works: List[Tuple[dict, Path]], pid_file: Path) -> None:
     """"pause" stops the work and keeps everything. "stop" also sets the timer back to zero. "reset" throws the work
     away, so the puzzle starts from the beginning."""
     if do not in ("pause", "stop", "reset"):
@@ -594,15 +613,16 @@ def halt_solver(do: str, puzzle: dict, progress_file: Path, pid_file: Path) -> N
     stop_solver(pid_file)
     if solver_running(pid_file):  # it would save over what's changed here
         raise SocialLockError("It's still stopping. Try again in a moment.")
-    st = _saved_work(puzzle, progress_file)
-    if not st or do == "pause":
+    saved = [(f, st, st["done"] >= int(p["T"])) for p, f in works for st in [_saved_work(p, f)] if st]
+    if not saved or do == "pause":
         return
-    if st["done"] >= int(puzzle["T"]):
+    if len(saved) == len(works) and all(solved for _, _, solved in saved):
         raise SocialLockError("This puzzle is already solved.")
-    if do == "reset":
-        progress_file.unlink(missing_ok=True)
-    else:
-        write_atomic(progress_file, json.dumps(dict(st, spent=0)).encode())
+    for f, st, _ in saved:
+        if do == "reset":
+            f.unlink(missing_ok=True)
+        else:
+            write_atomic(f, json.dumps(dict(st, spent=0)).encode())
 
 
 def as_solver(pid_file: Path, work: Callable[[], None]) -> None:

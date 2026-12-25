@@ -309,7 +309,8 @@ def answer(st: State, path: str, body: dict):
     if path == "mac-delete":
         return mac.delete_profile(str(body.get("id")))
     if path == "mac-lock":
-        return mac.lock(str(body.get("id")), float(body.get("seconds") or 0), body.get("until"), str(body.get("method") or "timer"), body.get("puzzle"))
+        return mac.lock(str(body.get("id")), float(body.get("seconds") or 0), body.get("until"), str(body.get("method") or "timer"), body.get("puzzle"),
+                        body.get("add") is True)
     if path == "mac-solve":
         return mac.solve(str(body.get("id")), str(body.get("do") or "start"))
     if path == "other-solve":  # the puzzle of a lock another tool holds; from the Mac tab, or a device's

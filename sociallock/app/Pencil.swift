@@ -938,6 +938,15 @@ struct MoreDelete: View {
     }
 }
 
+/// A few words on the slip, nothing to click.
+struct MoreNote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.text(14)).foregroundStyle(Ink.soft).multilineTextAlignment(.leading).padding(.horizontal, 9).padding(.vertical, 5)
+    }
+}
+
 /// One line on the slip, marked while you point at it.
 private struct MoreLine<Content: View>: View {
     @ViewBuilder let content: Content

@@ -17,7 +17,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import core, macguard, others
 from .core import SocialLockError
@@ -178,15 +178,31 @@ def _since(x: dict) -> float:
     return min(started, float(since)) if isinstance(since, (int, float)) and not isinstance(since, bool) and since > 0 else started
 
 
-def _facts(x: dict) -> dict:
+def _puzzles(x: dict, locks: List[dict]) -> List[dict]:
+    """The locks whose puzzles are solved in one go with this one's, the oldest first. A lock that only a puzzle opens is
+    made longer with another puzzle, and it takes both."""
+    if x["seal"]["method"] != "puzzle":
+        return [x]
+    return sorted((y for y in locks if y["profile"] == x["profile"] and (y.get("seal") or {}).get("method") == "puzzle"),
+                  key=lambda y: (y.get("started") or 0, y["id"]))
+
+
+def _work(chain: List[dict]) -> Tuple[List[Tuple[dict, Path]], Path]:
+    """Their puzzles, where the progress of each is, and the file their one solver holds."""
+    return [(y["seal"]["puzzle"], locks_dir() / f"{y['id']}.progress") for y in chain], locks_dir() / f"{chain[0]['id']}.pid"
+
+
+def _facts(x: dict, locks: List[dict]) -> dict:
     """What the window needs to know about a lock."""
-    seal, f = x.get("seal") or {}, locks_dir() / x["id"]
-    puzzle, progress, pid = seal.get("puzzle"), f.with_suffix(".progress"), f.with_suffix(".pid")
-    solving = bool(puzzle) and pid.exists() and core.solver_running(pid)
-    return {"lock": x["id"], "since": _since(x), "until": x["until"], "method": seal.get("method", "timer"),
-            "progress": core.puzzle_progress(puzzle, progress) if puzzle else None,
-            "solving": solving, "timer": core.puzzle_timer(puzzle, progress, solving) if puzzle else None,
-            "puzzle": max(1, round(int(puzzle["T"]) / puzzle["rate"])) if puzzle else None}
+    seal = x.get("seal") or {}
+    out = {"lock": x["id"], "since": _since(x), "until": x["until"], "method": seal.get("method", "timer"),
+           "progress": None, "solving": False, "timer": None, "puzzle": None}
+    if "puzzle" not in seal:
+        return out
+    chain = _puzzles(x, locks)
+    works, pid = _work(chain)
+    solving = pid.exists() and core.solver_running(pid)
+    return dict(out, since=min(map(_since, chain)), solving=solving, **core.puzzles_state(works, solving))
 
 
 def running() -> bool:
@@ -213,6 +229,12 @@ def install_command() -> List[str]:
             "--tube", str(tube()), "--tle", core.tle_path(), "--user", os.environ.get("USER") or __import__("getpass").getuser()]
 
 
+def blocks(p: dict) -> List[str]:
+    """Everything a profile blocks, by name: what you agree to when you lock it."""
+    tube_ = {"learning": ["YouTube (except learning)"], "blocked": ["YouTube"], "open": []}[p["youtube"]]
+    return (["Adult websites"] if p["web"] else []) + tube_ + [ITEMS[k]["label"] for k in p["items"]] + [e["name"] for e in p["extras"]]
+
+
 def summary(p: dict) -> str:
     """What a profile blocks, in one short line."""
     names = [ITEMS[k]["label"] for k in p["items"] if k != "music"] + [e["name"] for e in p["extras"]]
@@ -233,11 +255,12 @@ def status() -> dict:
     out = []
     for p in profiles():
         lead = _lead([x for x in on if x["profile"] == p["id"]])
-        out.append(dict(p, summary=summary(p), apps=_record(p, 0)["apps"], **(_facts(lead) if lead else {})))
+        out.append(dict(p, summary=summary(p), blocks=blocks(p), apps=_record(p, 0)["apps"], **(_facts(lead, on) if lead else {})))
     known = {p["id"] for p in out}
     up = running()
     return {"service": up, "outdated": up and (st.get("version", 0) < macguard.VERSION or _old_certificate()), "profiles": out,
-            "others": [dict(_facts(x), id=x["id"], name=x["name"] or "Lock") for x in on if x["profile"] not in known],
+            "others": [dict(_facts(x, on), id=x["id"], name=x["name"] or "Lock") for x in on if x["profile"] not in known
+                       and ("seal" not in x or _puzzles(x, on)[0] is x)],
             "guards": others.listed("mac"), "around": st.get("around") if any(x.get("web") for x in on) else None,
             "items": [{"key": k, "label": v["label"]} for k, v in ITEMS.items()], "install": install_command(),
             "remove": ["/usr/bin/python3", "-I", "-B", str(macguard.HOME / "macguard.py"), "uninstall"], "root": str(macguard.CERTS / "root.pem")}
@@ -265,19 +288,33 @@ def _seal(method: str, end: float, puzzle_seconds: float) -> dict:
     return seal
 
 
-def lock(profile_id: str, seconds: float, until: Optional[float] = None, method: str = "timer", puzzle: Optional[float] = None) -> dict:
+def _more_puzzle(profile_id: str, seconds: float, now: float) -> float:
+    """Whether a lock that only a puzzle opens can take this much more computing. Returns the date for its record, which
+    ends nothing: the service wants one, and the latest is the one that's shown."""
+    on = [x for x in _locks() if x["profile"] == profile_id and (x.get("seal") or {}).get("method") == "puzzle"]
+    if not on:
+        raise SocialLockError("That lock isn't on any more.")
+    if not MIN_SECONDS <= seconds <= MAX_SECONDS or core.puzzles_state(_work(on)[0], False)["puzzle"] + seconds > MAX_SECONDS + 60:
+        raise SocialLockError("Add at least 5 minutes, up to 90 days in all.")
+    return min(now + MAX_SECONDS, max([now, *(x["until"] for x in on)]) + seconds)
+
+
+def lock(profile_id: str, seconds: float, until: Optional[float] = None, method: str = "timer", puzzle: Optional[float] = None, add: bool = False) -> dict:
     """Turns a profile on until a time. If it's already on, this can only make it longer or seal it.
     `method`: "timer", or sealed: "drand" (by date), "puzzle" (ends once `seconds` of computing are done), or "both"
-    (by date, with a puzzle of `puzzle` seconds as a way in if drand is gone; as long as the lock unless given)."""
+    (by date, with a puzzle of `puzzle` seconds as a way in if drand is gone; as long as the lock unless given).
+    `add`: it's locked by a puzzle, and this puts another one of `seconds` behind it. What's solved already still counts."""
     now = time.time()
-    end = float(until) if until is not None else now + float(seconds)
+    if add and method != "puzzle":
+        raise SocialLockError("Only a puzzle can be added to a puzzle.")
+    end = _more_puzzle(profile_id, float(seconds), now) if add else float(until) if until is not None else now + float(seconds)
     if not now + MIN_SECONDS - 60 <= end <= now + MAX_SECONDS + 60:  # also refuses "not a number"
         raise SocialLockError("Choose between 5 minutes and 90 days.")
     if method != "timer" and method not in macguard.METHODS:
         raise SocialLockError("Pick how to lock it: a timer, a date, a puzzle, or both.")
     if method == "drand":  # a date always gets a puzzle as long as the lock, in case drand is ever gone
         method = "both"
-    length = end - now
+    length = float(seconds) if add else end - now
     work = length if puzzle is None or method != "both" else float(puzzle)
     if not length - 60 <= work <= 5 * 366 * 86400:
         raise SocialLockError("The backup puzzle has to take at least as long as the lock, or it would be a shortcut.")
@@ -286,7 +323,7 @@ def lock(profile_id: str, seconds: float, until: Optional[float] = None, method:
         raise SocialLockError("Set up Mac blocking first.")
     if _state().get("version", 0) < macguard.VERSION:
         raise SocialLockError("Update Mac blocking first, with the button in this tab.")
-    if any(x["profile"] == profile_id and x["until"] >= end and (method == "timer" or "seal" in x) for x in _locks()):
+    if not add and any(x["profile"] == profile_id and x["until"] >= end and (method == "timer" or "seal" in x) for x in _locks()):
         raise SocialLockError("It's already locked for longer than that.")
     rec = _record(p, end)
     rec["since"] = min([_since(x) for x in _locks() if x["profile"] == profile_id], default=now)
@@ -341,20 +378,34 @@ def _wait_until_over(lock_id: str) -> dict:
 def solve(lock_id: str, do: str = "start") -> dict:
     """"Start Unlocking": this Mac starts (or resumes) solving the lock's puzzle in the background. Or it pauses, stops
     or resets that (see core.halt_solver)."""
-    x, pid = _sealed(lock_id), locks_dir() / f"{lock_id}.pid"
+    x = _sealed(lock_id)
     if "puzzle" not in x["seal"]:
         raise SocialLockError("This lock has no puzzle. It opens on its date.")
+    works, pid = _work(_puzzles(x, _locks()))
     if do == "start":
         core.start_solver(["mac-solve", lock_id], pid)
     else:
-        core.halt_solver(do, x["seal"]["puzzle"], pid.with_suffix(".progress"), pid)
+        core.halt_solvers(do, works, pid)
     return status()
 
 
 def run_solver(lock_id: str) -> None:
     x = _sealed(lock_id)
-    core.as_solver(locks_dir() / f"{lock_id}.pid", lambda: _hand_over(
-        lock_id, core.solve_puzzle(x["seal"]["puzzle"], locks_dir() / f"{lock_id}.progress", lambda *a: None)))
+    core.as_solver(_work(_puzzles(x, _locks()))[1], lambda: _solve_all(x))
+
+
+def _solve_all(x: dict) -> None:
+    """One puzzle after the other, also one that's added meanwhile. The keys are handed over together at the end, so the
+    progress you see never jumps back."""
+    keys: Dict[str, bytes] = {}
+    while True:
+        todo = [y for y in _puzzles(x, _locks()) if y["id"] not in keys]
+        if not todo:
+            break
+        y = todo[0]
+        keys[y["id"]] = core.solve_puzzle(y["seal"]["puzzle"], locks_dir() / f"{y['id']}.progress", lambda *a: None)
+    for lock_id, key in keys.items():
+        _hand_over(lock_id, key)
 
 
 def open_due() -> dict:

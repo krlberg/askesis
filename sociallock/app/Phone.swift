@@ -129,13 +129,12 @@ struct PhoneView: View {
     }
 
     private func active(_ lock: PhoneStatus.Lock) -> some View {
-        LabeledContent {
+        LockedRow(name: "Askesis Lock", text: lock.label + (lock.no_new_apps == true ? ". App Store hidden" : ""),
+                  line: [SealWords.line(method: "both", until: lock.end, puzzle: lock.puzzle), SealWords.since(lock.since)].compactMap { $0 }.joined(separator: " ")) {
             MacCountdown(end: lock.end, sealed: true)
-        } label: {
-            Text("Askesis Lock")
-            Text(lock.label + (lock.no_new_apps == true ? ". App Store hidden" : ""))
-            Text(SealWords.line(method: "both", until: lock.end, puzzle: lock.puzzle))
-        }
+        } items: {
+            MoreNote("When it ends, you can make a new one.\nThe \(device.name) can't make it longer.")
+        } panel: {}
     }
 
     private func unanswered(_ lock: PhoneStatus.Lock) -> some View {
@@ -314,11 +313,12 @@ struct NewPhoneLockSheet: View {
         .confirmationDialog("Lock for \(Words.length(Double(minutes) * 60))?", isPresented: $asking) {
             Button("Make the Lock") { make() }
         } message: {
-            Text("Once it's installed on the \(device.name), you can't end it early.")
+            Text(SealWords.blocks(chosen) + "Once it's installed on the \(device.name), you can't end it early.")
         }
     }
 
     private var word: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var chosen: [String] { (model.phones[device]?.apps ?? []).filter { picked.contains($0.key) }.map(\.label) + extras.filter { picked.contains($0.id) }.map(\.name) }
 
     /// A website goes straight on the list; an app is looked up first.
     private func add() {
