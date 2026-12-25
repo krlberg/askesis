@@ -84,6 +84,7 @@ final class AppModel: ObservableObject {
         didSet { if lockScene == nil, oldValue?.kind == .unlocked, unlocked { Epictetus.celebrate() } }  // stars, once you can see him again
     }
     @Published var update: Updates.Result?
+    var nextUpdateCheck = Date.distantPast  // no sooner than this, see checkDaily
     let waitlist = Waitlist()
 
     private var ticker: Timer?
@@ -150,6 +151,7 @@ final class AppModel: ObservableObject {
                 guard let self, self.lockFlow == nil, NSApp.isActive || self.solvingSomething else { return }
                 await self.refresh(quiet: true)
                 if self.unlocked { await self.checkWaiting() }
+                if !isDemo { await self.checkDaily() }
             }
         }
         poller?.tolerance = 10
@@ -223,6 +225,7 @@ final class AppModel: ObservableObject {
         recovering = false
         openTried = []
         Epictetus.smile()
+        if !isDemo { Task { try? await Task.sleep(for: .seconds(3)); await checkDaily() } }
         if let s = status {
             autoOpen(s)
             Task { await checkPasswords() }

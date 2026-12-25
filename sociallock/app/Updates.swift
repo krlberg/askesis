@@ -1,4 +1,5 @@
-// "Check for Updates": asks GitHub which release is the latest, only when you press it. Nothing about you is sent.
+// "Check for Updates": asks GitHub which release is the latest, when you press it and once a day while the app is open
+// (you can switch that off where it answers). Nothing about you is sent.
 // "Update" then downloads that release, checks it, puts it in this app's place and opens it. Your data isn't in the app,
 // and what's blocked on the Mac is up to a service of its own, so locks stay on meanwhile.
 
@@ -120,7 +121,43 @@ enum Updates {
     }
 }
 
+/// Looking once a day. On unless you untick it, under what Check for Updates answers.
+enum DailyUpdates {
+    static let key = "updatesDaily", last = "updatesChecked"
+    static var on: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// At most once in 24 hours. (A date that hasn't come yet is from a wrong clock.)
+    static var due: Bool {
+        guard on else { return false }
+        guard let then = UserDefaults.standard.object(forKey: last) as? Date else { return true }
+        return !(0..<86400).contains(Date().timeIntervalSince(then))
+    }
+}
+
 extension AppModel {
+    /// Nothing is open or going on, so a question isn't in the way.
+    private var idle: Bool { unlocked && !anySheetOpen && !busy && lockScene == nil && !showingError && front != nil && front?.sheetParent == nil && (NSApp.isActive || isDemo) }
+
+    /// Once a day, by itself. It only says something if there's a new version.
+    func checkDaily(installed: String = Updates.installed) async {
+        guard DailyUpdates.due, Date() >= nextUpdateCheck, update == nil, idle else { return }
+        nextUpdateCheck = Date().addingTimeInterval(3600)  // if there's no answer
+        let answer = await Updates.check(installed: installed)
+        switch answer {
+        case .newer:
+            guard update == nil, idle else { nextUpdateCheck = Date().addingTimeInterval(60); return }  // you've started something meanwhile
+            UserDefaults.standard.set(Date(), forKey: DailyUpdates.last)
+            update = answer
+            await tell(answer, installed: installed)
+            update = nil
+        case .latest: UserDefaults.standard.set(Date(), forKey: DailyUpdates.last)
+        case .failed, .checking: break
+        }
+    }
+
     /// Askesis > Check for Updates…
     func checkForUpdates(installed: String = Updates.installed) {
         guard update == nil else { return }
@@ -143,6 +180,10 @@ extension AppModel {
     private func tell(_ answer: Updates.Result, installed: String) async {
         guard let w = front else { return }
         let a = NSAlert()
+        a.showsSuppressionButton = true
+        a.suppressionButton?.title = "Check once a day"
+        a.suppressionButton?.state = DailyUpdates.on ? .on : .off
+        defer { DailyUpdates.on = a.suppressionButton?.state == .on }
         switch answer {
         case .newer(let v, let sha256):
             let free = !anySheetOpen && !busy
@@ -152,6 +193,7 @@ extension AppModel {
             a.addButton(withTitle: free ? "Later" : "OK")
             a.addButton(withTitle: "What's New")
             let pressed = await a.beginSheetModal(for: w)
+            DailyUpdates.on = a.suppressionButton?.state == .on  // now: updating quits the app
             if pressed == (free ? .alertThirdButtonReturn : .alertSecondButtonReturn) {
                 openRelease(v)
             } else if free, pressed == .alertFirstButtonReturn {
