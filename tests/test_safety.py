@@ -147,6 +147,14 @@ def main():
     ok(plain.sync() == 1 and len(enc()) == 3 and plain.read("proton") == proton_pw, "a deleted copy is put back")
     stale = next((TMP / "saved icloud").glob("proton *.askesis"))
     keep = stale.read_bytes()
+    stale.write_bytes(keep[:-30])
+    ok(plain.sync() == 1 and len(enc()) == 3 and (TMP / "saved icloud" / (stale.name + ".damaged")).exists(), "a damaged one is replaced, and stays next to it")
+    (TMP / "saved icloud" / (stale.name + ".damaged")).unlink()
+    scan, away = plain._scan, core.is_offloaded
+    plain._scan = lambda *a, **k: [x for x in scan(*a, **k) if x[0] != stale.parent]  # not read yet: only in iCloud
+    core.is_offloaded = lambda path, st=None: False  # and there a moment later
+    ok(plain.sync() == 0 and stale.read_bytes() == keep and not list(stale.parent.glob("*.damaged")), "a copy that arrives from iCloud just then isn't taken for damaged")
+    plain._scan, core.is_offloaded = scan, away
     code, s = b("seal-saved", account="proton", method="puzzle", puzzle_days=1)
     ok(code == 200 and not enc(), "sealing deletes every unsealed copy")
     stale.write_bytes(keep)  # a drive that was unplugged during the seal
