@@ -19,7 +19,7 @@ You can also keep a password unsealed: encrypted, copied when you need it, never
 - A second copy of that key is wrapped by a recovery key, which is shown once, for you to write on paper.
 - Sealed passwords are encrypted with your key as well, so once the date comes they still need Touch ID or the recovery key.
 - Copies live on the Mac, in Documents and in iCloud Drive, plus any folder you add. Archived seals are never deleted.
-- There is no account, server or analytics. The app goes online for drand, to ask the App Store when you look up an app to block on an iPhone or iPad, and to ask GitHub for the latest version when you press Check for Updates. During a YouTube lock, the filter talks to YouTube and nothing else.
+- There is no account, server or analytics. The app goes online for drand, to ask the App Store when you look up an app to block on an iPhone or iPad, and to ask GitHub for the latest version when you press Check for Updates. Update then downloads it from there, checks it against the checksum GitHub lists and its own signature, and swaps the app. The app isn't signed with an Apple developer ID, so an update is as trustworthy as this GitHub account. During a YouTube lock, the filter talks to YouTube and nothing else.
 
 ## Limits
 
@@ -105,5 +105,5 @@ for t in compiled protect offloaded safety dates archive ui e2e phone others mac
 | `sociallock/mac.py` | Mac profiles and locks |
 | `sociallock/macguard.py` | The background service that does the blocking |
 | `sociallock/tube/` | The YouTube filter and the web filter (Go, standard library only) |
-| `sociallock/app/` | The SwiftUI app; `Pencil.swift` draws every line in it, `Epictetus.swift` moves him, `BigLock.swift` is the lock that shuts and opens, `Scenery.swift` is the paper and the sea, `Updates.swift` asks GitHub for the latest release |
+| `sociallock/app/` | The SwiftUI app; `Pencil.swift` draws every line in it, `Epictetus.swift` moves him, `BigLock.swift` is the lock that shuts and opens, `Scenery.swift` is the paper and the sea, `Updates.swift` asks GitHub for the latest release and installs it |
 | `tests/` | End-to-end checks |
