@@ -18,15 +18,17 @@ if len(sys.argv) > 1 and sys.argv[1] == "bridge":  # the engine, with files that
     flag = Path(os.environ["OFFLOADED"])
     away = set(json.loads(flag.read_text()))
     core.is_offloaded = lambda path, st=None: str(path) in away
-    real, log = Path.read_bytes, open(os.environ["OFFLOADED"] + ".log", "a", buffering=1)
+    log = open(os.environ["OFFLOADED"] + ".log", "a", buffering=1)
 
-    def slow(self):
-        if str(self) in away:
-            log.write(f"{threading.current_thread() is threading.main_thread()} {self}\n")
-            time.sleep(2)
-            away.discard(str(self))
-        return real(self)
-    Path.read_bytes = slow
+    def slow(real):
+        def read(self, *a, **k):
+            if str(self) in away:
+                log.write(f"{threading.current_thread() is threading.main_thread()} {self}\n")
+                time.sleep(2)
+                away.discard(str(self))
+            return real(self, *a, **k)
+        return read
+    Path.read_bytes, Path.read_text = slow(Path.read_bytes), slow(Path.read_text)
     ui.run_bridge(core.Vault("social"))
     raise SystemExit
 
@@ -148,6 +150,31 @@ try:
     ok(all(after.get(f) == d for f, d in before.items()) and not [f for f in after if "damaged" in f or "older" in f],
        "every copy is still what it was, none set aside")
     b.close()
+
+    print("archived vaults and iPhone locks that are only in iCloud")
+    arch, own = CLOUD / "Askesis/Archive", CLOUD / "Askesis/Vaults/own-linkedin"
+    names = ["own-linkedin-archived-1", "own-linkedin-archived-1 (older 2)", "own-linkedin-archived-3", "own-linkedin-archived-4"]
+    for name in names:
+        shutil.copytree(own, arch / name)
+    (arch / names[2] / "accounts.json").write_text("{}")  # the same vault, but not the same copy
+    (arch / names[3] / "public.pem").write_text("another key")
+    lock = json.dumps({"id": "20260101-120000-abcdef", "device": "iphone", "until": 1767268800.0, "label": "Test", "capsule": "x", "installed": True})
+    for d in (core.STORE / "phone-locks", CLOUD / "Askesis/iPhone"):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "20260101-120000-abcdef.json").write_text(lock)
+    away = files(arch) + files(CLOUD / "Askesis/iPhone")
+    b = Bridge(away)
+    b("key-files")
+    b("unlock", key=keys["key"])
+    ok(b.took < 1.5 and not b.waited()[0], f"opening doesn't wait for any of them ({b.took:.2f} s)")
+    ok([x["id"] for x in b("phone", device="iphone")["locks"]] == ["20260101-120000-abcdef"] and b.took < 1.5, f"nor does the iPhone page ({b.took:.2f} s)")
+    ok(all((arch / x).is_dir() for x in names), "and none is removed unread")
+    b.close()
+    b = Bridge()
+    b("key-files")
+    b("unlock", key=keys["key"])
+    b.close()
+    ok([(arch / x).is_dir() for x in names] == [True, False, True, True], "once they're here, only the copy that's the same byte for byte goes")
 
     print("a damaged copy is still found and repaired")
     f = next((CLOUD / "Askesis/Passwords").glob("my-forum*"))

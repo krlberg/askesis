@@ -113,6 +113,8 @@ def records(device: str = "iphone") -> List[dict]:
         except OSError:
             continue
         for f in files:
+            if f.stem in out:  # this Mac has it, so its copies don't have to be read (or downloaded)
+                continue
             try:
                 r = json.loads(f.read_text())
                 if ID.fullmatch(r["id"]) and _of(r) == device and float(r["until"]) and r["capsule"] and isinstance(r["label"], str):
