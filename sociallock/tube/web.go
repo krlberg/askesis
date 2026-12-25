@@ -90,6 +90,9 @@ type web struct {
 	looked   time.Time
 	lookup   *http.Client
 	dialer   net.Dialer
+	away     bool          // the first lookup service can't be reached
+	looking  chan struct{} // closed when the look at that, which is going on now, is over
+	lookedAt time.Time
 }
 
 func newWeb() *web {
@@ -191,11 +194,7 @@ func (w *web) check(ctx context.Context, host string) verdict {
 	if service != "" {
 		ask = []string{service}
 	}
-	for _, s := range ask {
-		if v = w.ask(ctx, s, host); v.err != errUnchecked {
-			break
-		}
-	}
+	v = w.askAny(ctx, ask, host)
 	if errors.As(v.err, &needsLogin{}) {
 		return v // not something to remember
 	}
@@ -206,6 +205,105 @@ func (w *web) check(ctx context.Context, host string) verdict {
 	w.known[host] = v
 	w.mu.Unlock()
 	return v
+}
+
+// How long the first service may take to say anything at all, and how often it's tried again while it can't be reached.
+var lookFor, lookAgain = 5 * time.Second, 30 * time.Second
+
+// askAny asks the first service, and the second one only if that fails. On a network that doesn't let the first one through,
+// every new site would wait 12 seconds for that, so then the second one is asked at once, until the first one is back.
+func (w *web) askAny(ctx context.Context, services []string, host string) verdict {
+	if len(services) == 1 {
+		return w.ask(ctx, services[0], host)
+	}
+	w.mu.Lock()
+	away, age := w.away, time.Since(w.lookedAt)
+	w.mu.Unlock()
+	if away && age > lookAgain {
+		looked := w.look(ctx, services)
+		if age > 10*lookAgain { // too long ago to go by
+			select {
+			case <-looked:
+			case <-ctx.Done():
+				return verdict{err: errUnchecked}
+			}
+			w.mu.Lock()
+			away = w.away
+			w.mu.Unlock()
+		}
+	}
+	if away {
+		if v := w.ask(ctx, services[1], host); v.err != errUnchecked {
+			return v
+		}
+		return w.ask(ctx, services[0], host)
+	}
+	first := make(chan verdict, 1)
+	go func() { first <- w.ask(ctx, services[0], host) }()
+	slow, looked := time.After(time.Second), (<-chan struct{})(nil)
+	for !away {
+		select {
+		case v := <-first:
+			if v.err != errUnchecked {
+				return v
+			}
+			away = true
+		case <-slow:
+			looked = w.look(ctx, services)
+		case <-looked:
+			looked = nil
+			w.mu.Lock()
+			away = w.away
+			w.mu.Unlock()
+		}
+	}
+	v := w.ask(ctx, services[1], host)
+	select {
+	case late := <-first:
+		if late.err != errUnchecked {
+			return late
+		}
+	default:
+	}
+	return v
+}
+
+// look finds out whether the first service can't be reached while the second one can (if neither can, the network is down, and
+// that says nothing). It has connections of its own and asks for a name everybody knows: one website that is slow or that the
+// service doesn't like says nothing either. Any answer will do. What it returns closes when it's done.
+func (w *web) look(ctx context.Context, services []string) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.looking != nil {
+		return w.looking
+	}
+	done := make(chan struct{})
+	w.looking = done
+	fresh := w.lookup.Transport.(*http.Transport).Clone()
+	fresh.DisableKeepAlives = true
+	there := func(service string) error {
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), lookFor)
+		defer stop()
+		req, err := http.NewRequestWithContext(ctx, "GET", service+"?type=A&name=example.com", nil)
+		if err != nil {
+			return err
+		}
+		res, err := fresh.RoundTrip(req)
+		if err == nil {
+			res.Body.Close()
+		}
+		return err
+	}
+	go func() {
+		err := there(services[0])
+		// (the first one a second time: the network may have come back in between)
+		away := err != nil && !errors.As(err, &needsLogin{}) && there(services[1]) == nil && there(services[0]) != nil
+		w.mu.Lock()
+		w.away, w.looking, w.lookedAt = away, nil, time.Now()
+		w.mu.Unlock()
+		close(done)
+	}()
+	return done
 }
 
 func (w *web) ask(ctx context.Context, service, host string) verdict {

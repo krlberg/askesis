@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func lookupServer(t *testing.T, answers map[string]string) *httptest.Server {
@@ -55,6 +57,76 @@ func TestVerdicts(t *testing.T) {
 	if v := w.check(context.Background(), "www.youtube.com"); len(v.addrs) != 1 || v.addrs[0] != "127.77.0.1" {
 		t.Error("YouTube has to go to its own filter")
 	}
+}
+
+func TestSecondService(t *testing.T) {
+	lookFor, lookAgain = 400*time.Millisecond, 300*time.Millisecond
+	defer func() { lookFor, lookAgain = 5*time.Second, 30*time.Second }()
+	const no, fine = `{"Status":0,"Answer":[{"type":1,"data":"0.0.0.0"}]}`, `{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}`
+	var reachable atomic.Bool
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch name := r.URL.Query().Get("name"); {
+		case !reachable.Load():
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+			return
+		case name == "odd.test":
+			w.WriteHeader(400)
+			return
+		case name == "slow.test":
+			time.Sleep(1700 * time.Millisecond)
+		}
+		w.Write([]byte(no))
+	}))
+	defer first.Close()
+	second := lookupServer(t, map[string]string{"log-in.test": "<html>log in</html>"})
+	both, w := []string{first.URL, second.URL}, newWeb()
+	ask := func(host string, want error, most time.Duration, what string) {
+		t.Helper()
+		t0 := time.Now()
+		if v := w.askAny(context.Background(), both, host); v.err != want || time.Since(t0) > most {
+			t.Errorf("%s: %v after %v", what, v.err, time.Since(t0))
+		}
+	}
+	reachable.Store(true)
+	ask("a.test", errBlocked, time.Second, "the first one answers")
+	ask("odd.test", nil, time.Second, "the first one can't answer this name, so the second one does")
+	ask("a.test", errBlocked, time.Second, "but only for that name")
+	ask("slow.test", errBlocked, 3*time.Second, "a slow answer of the first one counts, not a quicker one of the second")
+	ask("a.test", errBlocked, time.Second, "and it's still asked first")
+	reachable.Store(false)
+	ask("b.test", nil, 3*time.Second, "the first one can't be reached")
+	ask("c.test", nil, 200*time.Millisecond, "then the second one is asked at once")
+	if v := newWeb().askAny(context.Background(), []string{second.URL + "/log-in", second.URL}, "log-in.test"); v.err != errUnchecked {
+		t.Error("no answer from either stays closed", v.err)
+	}
+	reachable.Store(true)
+	time.Sleep(400 * time.Millisecond)
+	w.askAny(context.Background(), both, "d.test") // this one has it looked at again
+	time.Sleep(200 * time.Millisecond)
+	ask("e.test", errBlocked, time.Second, "it's back, so it's asked first again")
+
+	// the whole network is gone for a moment
+	w = newWeb()
+	<-w.look(context.Background(), []string{"http://127.0.0.1:9", "http://127.0.0.1:9"})
+	ask("a.test", errBlocked, time.Second, "that's no reason to go by the second one")
+
+	// or comes back just while that's being found out
+	reachable.Store(false)
+	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reachable.Store(true)
+		w.Write([]byte(fine))
+	}))
+	defer back.Close()
+	w = newWeb()
+	<-w.look(context.Background(), []string{first.URL, back.URL})
+	ask("a.test", errBlocked, time.Second, "nor is that")
+
+	// it couldn't be reached, but that was long ago
+	w.away, w.lookedAt = true, time.Now().Add(-time.Hour)
+	ask("a.test", errBlocked, time.Second, "after a long time it's looked at first")
 }
 
 func TestPeekName(t *testing.T) {
