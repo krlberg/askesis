@@ -701,7 +701,7 @@ def set_aside(d: Path) -> None:
 def _facts(d: Path) -> Optional[dict]:
     """What makes a vault copy what it is: every file but the bundled tools and the README."""
     try:
-        files = {str(p.relative_to(d)): p.read_bytes() for p in d.rglob("*")
+        files = {str(p.relative_to(d)): read_file(p) for p in d.rglob("*")
                  if p.is_file() and p.name not in ("README.txt", ".DS_Store") and p.relative_to(d).parts[0] != "tool"}
     except OSError:
         return None
@@ -758,8 +758,15 @@ def consolidate() -> List[str]:
             archive = sorted((root / "Archive").iterdir(), key=lambda p: " (older " in p.name) if (root / "Archive").exists() else []
         except OSError:
             archive = []
-        for d in archive:
-            facts = _facts(d) if d.is_dir() and d.name != "Puzzles" else None  # (Puzzles: see archive.py)
+        keys: Dict[str, List[Path]] = {}
+        for d in archive:  # (Puzzles: see archive.py)
+            try:
+                if d.name != "Puzzles":
+                    keys.setdefault(digest(d / "public.pem"), []).append(d)
+            except OSError:  # not a vault, or only in iCloud and not known yet: next time
+                continue
+        for d in [d for same in keys.values() if len(same) > 1 for d in same]:  # every seal has its own key: only copies of one can be the same
+            facts = _facts(d)
             if facts is None:
                 continue
             if facts in kept:
