@@ -34,10 +34,11 @@ enum Ink {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: px * 4, bitsPerPixel: 32)!
         var dice = Dice(seed)
+        let dots = rep.bitmapData!  // asked for once: asking again for every dot took nearly all the time
         for i in 0..<(px * px) {
             let (hex, alpha) = tone(dice.next())
-            for c in 0..<3 { rep.bitmapData![i * 4 + c] = UInt8(Double((hex >> (16 - 8 * UInt32(c))) & 0xFF) * alpha) }
-            rep.bitmapData![i * 4 + 3] = UInt8(255 * alpha)
+            for c in 0..<3 { dots[i * 4 + c] = UInt8(Double((hex >> (16 - 8 * UInt32(c))) & 0xFF) * alpha) }
+            dots[i * 4 + 3] = UInt8(255 * alpha)
         }
         let image = NSImage(size: NSSize(width: px, height: px))
         image.addRepresentation(rep)
