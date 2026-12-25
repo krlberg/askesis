@@ -153,6 +153,19 @@ def main():
     plain.sync()
     ok(not enc(), "a stale copy on a returning drive is cleaned up, not spread")
 
+    print("the tool that opens a copy")
+    tool, copies = TMP / "tle", [TMP / d / "Askesis/Vaults/social/tool/bin/tle" for d in ("Documents copy", "iCloud copy")]
+    copies = [c for c in copies if c.exists()] or list(TMP.rglob("tool/bin/tle"))
+    ok(copies and all(core.digest(c) == core.digest(Path(core.tle_path())) and os.access(c, os.X_OK) for c in copies), f"every copy has it, ready to run ({len(copies)})")
+    shutil.copy2(core.tle_path(), tool)
+    subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;test;", str(tool)], check=True)
+    core.copy_atomic(tool, TMP / "new folder" / "tle")
+    got = TMP / "new folder" / "tle"
+    ok(got.read_bytes() == tool.read_bytes() and os.access(got, os.X_OK)
+       and "quarantine" not in subprocess.run(["/usr/bin/xattr", str(got)], capture_output=True, text=True).stdout, "without the mark that keeps macOS from running a download")
+    tool.write_bytes(b"changed")
+    ok(core.digest(got) == core.digest(copies[0]) and len(list(got.parent.iterdir())) == 1, "a copy stays what it was when the original changes")
+
     print("extra backup folder")
     usb_drive = TMP / "USB stick"
     usb_drive.mkdir()

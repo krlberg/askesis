@@ -14,6 +14,7 @@ How a vault works
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import json
 import math
@@ -118,6 +119,24 @@ def write_atomic(path: Path, data: bytes) -> None:
         f.flush()
         os.fsync(f.fileno())  # handed to the drive before it replaces the old file
     os.replace(tmp, path)
+
+
+def copy_atomic(src: Path, dest: Path) -> None:
+    """A copy of a big program, ready to run. On the same disk macOS clones it: a file of its own that takes no room
+    until one of the two changes. Anywhere else (a USB stick) it's written out."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    if ctypes.CDLL(None).clonefile(os.fsencode(src), os.fsencode(tmp), 0) != 0:
+        write_atomic(dest, src.read_bytes())
+        return dest.chmod(0o755)
+    fd = os.open(tmp, os.O_RDONLY)
+    try:
+        os.fchmod(fd, 0o755)  # (the next line needs a file that can be written)
+        ctypes.CDLL(None).fremovexattr(fd, b"com.apple.quarantine", 0)  # "downloaded from the internet": macOS might not run it then
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, dest)
 
 
 # ----------------------------------------------------------------------------------- reading copies
@@ -1212,7 +1231,7 @@ class Vault:
             tle = Path(tle_path())
             dest = self.path / "tool" / "bin" / "tle"
             if not dest.exists() or digest(dest) != digest(tle):
-                write_atomic(dest, tle.read_bytes())
+                copy_atomic(tle, dest)
                 dest.chmod(0o755)
         except (SocialLockError, OSError):
             pass
@@ -1241,7 +1260,10 @@ class Vault:
                 for rel in want:
                     d = dest / rel
                     if not d.exists() or digest(d, fetch) != digest(self.path / rel):
-                        write_atomic(d, (self.path / rel).read_bytes())
+                        if rel.parts[:2] == ("tool", "bin"):
+                            copy_atomic(self.path / rel, d)
+                        else:
+                            write_atomic(d, (self.path / rel).read_bytes())
                 if all(digest(dest / rel, fetch) == digest(self.path / rel) for rel in want):
                     ok.append(dest)
             except OSError:
