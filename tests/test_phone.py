@@ -65,6 +65,10 @@ def main():
     core.tlock = lambda *a, **k: (_ for _ in ()).throw(core.SocialLockError("could not reach drand"))
     ok("drand" in refused(phone.make, ["x"], "", 900) and not phone.records() and not phone._links, "drand unreachable: no lock is made")
     core.tlock = tl
+    test = core.drand_selftest
+    core.drand_selftest = lambda: time.sleep(0.3) or (_ for _ in ()).throw(core.SocialLockError("could not reach drand"))
+    ok("drand" in refused(phone.make, ["x"], "", 900) and not phone.records() and not phone._links, "nor when that only turns out at the very end")
+    core.drand_selftest = test
 
     before = time.time()
     s = phone.make(["instagram", "reddit"], "example.com", 900, True)

@@ -584,7 +584,8 @@ def answer(st: State, path: str, body: dict):
         if not own_name:
             raise SocialLockError("This account isn't sealed in a vault of its own.")
         own = get_vault(st, own_name)
-        data = own.open()  # only works once it's open (date passed or puzzle solved)
+        key = own.private_key()
+        data = own.open(key=key)  # only works once it's open (date passed or puzzle solved)
         secrets = [x for x in data.get(account, {}).get("secrets", []) if x["kind"] == "password" and x["value"]]
         if not secrets:
             raise SocialLockError("There's no password in it to seal again.")
@@ -592,7 +593,7 @@ def answer(st: State, path: str, body: dict):
         method = body.get("method") or own.method
         puzzle_days = float(body["puzzle_days"]) if body.get("puzzle_days") not in (None, "") else None
         ts = time.time() + (puzzle_days or 0) * 86400 if method == "puzzle" else parse_until(body)
-        own.relock(None if method == "puzzle" else ts, puzzle_days, method)  # the old vault is kept, never deleted
+        own.relock(None if method == "puzzle" else ts, puzzle_days, method, key)  # the old vault is kept, never deleted
         for x in reversed(data[account]["secrets"]):  # recovery phrases and codes stay locked along with it
             if x["kind"] != "password" and x["value"]:
                 own.seal_secret(account, x["value"], x["kind"])

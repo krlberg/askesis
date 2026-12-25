@@ -244,6 +244,7 @@ def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False,
            "bundle_ids": list(dict.fromkeys([i for a in apps for i in APPS[a]["ids"]] + [t["id"] for t in typed])),
            "sites": blocked + [s for s in extra if s not in blocked], "no_new_apps": bool(no_new_apps)}
     password = core.new_password(24)
+    tested = core.beside(core.drand_selftest)  # takes as long as the network does, so the rest is made meanwhile
     rnd = core.round_at(until)
     capsule = core.tlock(password.encode(), rnd)
     if core.capsule_round(capsule) != rnd:
@@ -251,6 +252,7 @@ def make(apps: List[str], sites: str, seconds: float, no_new_apps: bool = False,
     # The puzzle is only for the case that drand is gone. It takes as long as the lock, so it's never a shortcut.
     puzzle = core.make_puzzle(password.encode(), (until - time.time()) / 86400)
     puzzle["how"] = puzzle["how"].replace("the vault's private key", "the removal password")
+    tested()  # there's no lock unless drand answered and opened its test
     rec.update(capsule=capsule.decode(), round=rnd, puzzle=puzzle,
                how=f"Removal password for the lock on the {name}. After the date: save \"capsule\" to a file and run  tle -d <file>")
     if _save(rec) < min(2, 1 + len(core.roots())):
