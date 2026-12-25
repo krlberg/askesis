@@ -40,7 +40,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = 4
+VERSION = 5
 ENV = os.environ.get
 LABEL = "local.askesis.guard"
 HOME = Path(ENV("ASKESIS_GUARD_HOME", "/Library/Application Support/Askesis"))
@@ -251,10 +251,7 @@ def rules(st: dict) -> dict:
 
 # ------------------------------------------------------------------------------------------------ websites
 def _names(sites: list) -> list:
-    out = []
-    for s in sites:
-        out += [n for n in ([s] + ([f"www.{s}", f"m.{s}"] if s.count(".") == 1 else [])) if n not in out]
-    return out
+    return list(dict.fromkeys(n for s in sites for n in ([s] + ([f"www.{s}", f"m.{s}"] if s.count(".") == 1 else []))))
 
 
 def hosts_lines(r: dict) -> list:
