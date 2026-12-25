@@ -278,6 +278,7 @@ def _seal(method: str, end: float, puzzle_seconds: float) -> dict:
     key = secrets.token_hex(32)
     seal = {"method": method, "hash": hashlib.sha256(key.encode()).hexdigest()}
     if method != "puzzle":
+        tested = core.beside(core.drand_selftest)  # takes as long as the network does, so the rest is made meanwhile
         rnd = core.round_at(end)
         capsule = core.tlock(key.encode(), rnd)
         if core.capsule_round(capsule) != rnd:
@@ -285,6 +286,8 @@ def _seal(method: str, end: float, puzzle_seconds: float) -> dict:
         seal["capsule"] = capsule.decode("ascii")
     if method != "drand":
         seal["puzzle"] = core.make_puzzle(key.encode(), puzzle_seconds / 86400)
+    if method != "puzzle":
+        tested()  # nothing is locked unless drand answered and opened its test
     return seal
 
 

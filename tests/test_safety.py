@@ -163,6 +163,43 @@ def main():
     code, r = b("backup-folders", remove=str(usb_drive))
     ok(code == 200 and (usb_drive / "Askesis").exists(), "removing it from the list deletes nothing there")
 
+    print("drand fails its test at the very end")
+    def snapshot():
+        return {str(p.relative_to(TMP)): p.read_bytes() for p in (TMP / "store").rglob("*") if p.is_file() and "tool" not in p.parts}
+    v, test, before = core.Vault("own-late"), core.drand_selftest, None
+    core.drand_selftest = lambda: time.sleep(0.3) or (_ for _ in ()).throw(core.SocialLockError("could not reach drand"))
+    def fails(f, *a, **k):
+        try:
+            f(*a, **k)
+        except core.SocialLockError as e:
+            return "drand" in str(e)
+        return False
+    before = snapshot()
+    ok(fails(v.create, time.time() + 86400) and not v.exists and snapshot() == before, "then no vault is made")
+    v.create(None, puzzle_days=1, method="puzzle")
+    eid = v.seal_secret("late", "KEEP-ME-1", "password", "me")
+    v.confirm(eid, True)
+    core.solve_puzzle(json.loads((v.path / "puzzle.json").read_text()), v.progress_file, lambda *a: None)
+    before = snapshot()
+    ok(fails(v.relock, time.time() + 86400, method="both") and v.open(True)["late"]["secrets"][0]["value"] == "KEEP-ME-1", "and locking again leaves the old one as it was")
+    ok({k: d for k, d in snapshot().items() if "own-late" in k and k in before} == {k: d for k, d in before.items() if "own-late" in k}, "every file of it")
+    core.drand_selftest = test
+
+    print("tle talks to nobody")
+    fake = TMP / "fake-tle"
+    fake.write_text("#!/usr/bin/python3\nimport re, socket, sys\nsocket.create_connection(('127.0.0.1', int(re.search(r'127.0.0.1:(\\d+)', ' '.join(sys.argv))[1]))).close()\nsys.exit(1)\n")
+    fake.chmod(0o755)
+    os.environ["SOCIALLOCK_TLE"] = str(fake)
+    try:
+        core._tle_here(["-e"], b"x")
+        ok(False, "a tle that hangs up is an error")
+    except core.SocialLockError:
+        time.sleep(0.2)
+        cpu = time.process_time()
+        time.sleep(0.5)
+        ok(time.process_time() - cpu < 0.2, "a connection that's dropped at once doesn't keep a processor busy")
+    os.environ["SOCIALLOCK_TLE"] = ENVV["SOCIALLOCK_TLE"]
+
     print("one solver at a time")
     b.close()
     v = core.Vault("own-proton", VAULTS / "own-proton")

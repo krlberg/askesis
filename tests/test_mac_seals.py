@@ -27,6 +27,13 @@ def main():
     mac.locks_dir().mkdir(parents=True, exist_ok=True)
     guard = t.start_guard()
     try:
+        # ---- drand can't be reached, which only turns out at the very end
+        test = core.drand_selftest
+        core.drand_selftest = lambda: time.sleep(0.3) or (_ for _ in ()).throw(core.SocialLockError("could not reach drand"))
+        for how in ("drand", "both"):
+            ok("drand" in refused(mac.lock, ids["date"], 900, method=how) and not on("date") and not list(mac.locks_dir().glob("*.json")), f"without drand nothing is locked ({how})")
+        core.drand_selftest = test
+
         # ---- a puzzle
         mac.lock(ids["puzzle"], 900, method="puzzle")
         r = row("puzzle")

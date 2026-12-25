@@ -18,14 +18,17 @@ import hashlib
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import shutil
 import signal
+import socket
 import string
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import contextlib
 import fcntl
@@ -343,32 +346,99 @@ def tle_path() -> str:
 _good_endpoint = ""  # the drand server that answered last; asked first next time
 
 
+# What drand says about its chain. It never changes: CHAIN is the hash of it (all but the schemeID), which tle checks every time.
+CHAIN_INFO = (b'{"public_key":"83cf0f2896adee7eb8b5f01fcad3912212c437e0073e911fb90022d3e760183c8c4b450b6a0a6c3ac6a5776a2d1064510d1fec758c921cc22b0e'
+              b'17e63aaf4bcb5ed66304de9cf809bd274ca73bab4af5a6e9c76a4bc09e76eae8991ef5ece45a","period":3,"genesis_time":1692803367,"hash":"'
+              + CHAIN.encode() + b'","groupHash":"f477d5c89f21a17c863a7f937c6a6d15859414d2be09cd448d4279af331c5d3e","schemeID":"bls-unchained-g1-rfc9380",'
+              b'"metadata":{"beaconID":"quicknet"}}')
+
+
+def _tle_here(args: List[str], data: bytes) -> bytes:
+    """Encrypting needs nothing from drand but CHAIN_INFO, so tle gets that from this process, over this Mac's own loopback.
+    So it says nothing about drand being there: see drand_selftest."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(10)
+
+        def answer() -> None:
+            try:
+                c, _ = server.accept()
+                with c:
+                    c.settimeout(5)
+                    asked = b""
+                    while b"\r\n\r\n" not in asked:
+                        more = c.recv(4096)
+                        if not more or len(asked) > 65536:
+                            return
+                        asked += more
+                    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(CHAIN_INFO) + CHAIN_INFO)
+            except OSError:
+                pass
+        threading.Thread(target=answer, daemon=True).start()
+        r = subprocess.run([tle_path(), "-n", "http://127.0.0.1:%d/" % server.getsockname()[1], "-c", CHAIN, *args], input=data, capture_output=True, timeout=20)
+    if r.returncode != 0:
+        raise SocialLockError("tle couldn't seal it: " + r.stderr.decode(errors="replace").strip()[-160:])
+    return r.stdout
+
+
+def _ask(ep: str, args: List[str], data: bytes, answers: queue.Queue, running: list) -> None:
+    try:
+        p = subprocess.Popen([tle_path(), "-n", ep, "-c", CHAIN, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        running.append(p)
+        try:
+            out, err = p.communicate(data, timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            answers.put((ep, None, "no answer"))
+            return
+        answers.put((ep, out if p.returncode == 0 else None, err.decode(errors="replace").strip()))
+    except Exception as e:  # whatever it is, somebody waits for an answer
+        answers.put((ep, None, str(e)))
+
+
+HEDGE = 1.0  # seconds without an answer before the next server is asked too
+
+
 def _tle(args: List[str], data: bytes) -> bytes:
     global _good_endpoint
+    tle_path()  # missing: said at once
     due = "-d" not in args or round_time(capsule_round(data)) <= time.time()
     errors: List[str] = []
     for attempt in range(3):  # a Wi-Fi hiccup or a server that's a few seconds behind shouldn't fail the whole thing
         if attempt:
             time.sleep(2 * attempt)
-        errors = []
-        for ep in sorted(ENDPOINTS, key=lambda e: e != _good_endpoint):
-            try:
-                r = subprocess.run([tle_path(), "-n", ep, "-c", CHAIN, *args], input=data, capture_output=True, timeout=20)
-            except subprocess.TimeoutExpired:
-                errors.append(f"{ep}: no answer")
-                continue
-            if r.returncode == 0:
-                _good_endpoint = ep
-                return r.stdout
-            err = r.stderr.decode(errors="replace").strip()
-            if "too early" in err and not due:  # tle also says this when a server is down, so once it's due ask the others
-                raise SocialLockError("too early")
-            errors.append(f"{ep}: {err[-160:]}")
+        errors, running = [], []
+        answers: queue.Queue = queue.Queue()
+        todo, open_ = sorted(ENDPOINTS, key=lambda e: e != _good_endpoint), 0
+        try:
+            while todo or open_:
+                if todo:
+                    threading.Thread(target=_ask, args=(todo.pop(0), args, data, answers, running), daemon=True).start()
+                    open_ += 1
+                try:
+                    ep, out, err = answers.get(timeout=HEDGE if todo else None)
+                except queue.Empty:
+                    continue
+                open_ -= 1
+                if out is not None:
+                    _good_endpoint = ep
+                    return out
+                if "too early" in err and not due:  # tle also says this when a server is down, so once it's due ask the others
+                    raise SocialLockError("too early")
+                errors.append(f"{ep}: {err[-160:]}")
+        finally:
+            for p in running:
+                if p.poll() is None:
+                    p.kill()
     raise SocialLockError("could not reach drand:\n  " + "\n  ".join(errors))
 
 
 def tlock(data: bytes, rnd: int, force: bool = False) -> bytes:
-    return _tle(["-e", "-a", "-r", str(rnd)] + (["-f"] if force else []), data)
+    args = ["-e", "-a", "-r", str(rnd)] + (["-f"] if force else [])
+    try:
+        return _tle_here(args, data)
+    except (OSError, subprocess.SubprocessError, SocialLockError):
+        return _tle(args, data)  # something on this Mac stops programs from talking to each other: drand is asked after all
 
 
 def tunlock(capsule: bytes) -> bytes:
@@ -383,6 +453,25 @@ def capsule_round(capsule: bytes) -> int:
     if not m or m.group(2).decode() != CHAIN:
         raise SocialLockError("time-lock capsule has an unexpected header")
     return int(m.group(1))
+
+
+def beside(work: Callable[[], None]) -> Callable[[], None]:
+    """Does something in the background. Call what this returns to wait for it; it raises what the work raised."""
+    failed: List[BaseException] = []
+
+    def run() -> None:
+        try:
+            work()
+        except BaseException as e:
+            failed.append(e)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+
+    def wait() -> None:
+        t.join()
+        if failed:
+            raise failed[0]
+    return wait
 
 
 def drand_selftest() -> None:
@@ -861,7 +950,7 @@ class Vault:
         shutil.rmtree(staging, ignore_errors=True)
         rnd = None
         if method in ("drand", "both"):
-            drand_selftest()
+            tested = beside(drand_selftest)  # takes as long as the network does, so the rest is made meanwhile
             rnd = round_at(unlock_ts)
             capsule = tlock(private_pem, rnd)
             if capsule_round(capsule) != rnd:
@@ -884,6 +973,12 @@ class Vault:
                            entries=[])
                    for a, v in (accounts or {}).items()}
         write_atomic(staging / "accounts.json", json.dumps(carried, indent=1).encode())
+        if rnd:
+            try:
+                tested()  # nothing is created unless drand answered and opened its test
+            except Exception:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
         staging.rename(self.path)
         self.write_readme()
         return meta
@@ -1079,9 +1174,9 @@ class Vault:
             raise SocialLockError("The unlocked key doesn't match this vault.")
         return key
 
-    def open(self, use_puzzle: bool = False, report=None) -> Dict[str, dict]:
+    def open(self, use_puzzle: bool = False, report=None, key: Optional[bytes] = None) -> Dict[str, dict]:
         """{account: {login, site, secrets: [{id, kind, confirmed, sealed, value}] newest first}}."""
-        key = self.private_key(use_puzzle, report)
+        key = key or self.private_key(use_puzzle, report)
         out = {}
         listed = set()
         for name, acc in self.accounts.items():
@@ -1120,10 +1215,11 @@ class Vault:
 
     # --- re-lock
     def relock(self, unlock_ts: Optional[float], puzzle_days: Optional[float] = None,
-               method: Optional[str] = None) -> dict:
+               method: Optional[str] = None, key: Optional[bytes] = None) -> dict:
         """After the date: keeps this vault as `.previous` (still openable, for the current passwords),
         and makes a new empty vault with the same account list. Add each account again to rotate it."""
-        self.private_key()  # proves the date has passed (or the puzzle is solved)
+        if public_of(key or self.private_key()) != (self.path / "public.pem").read_bytes():  # having the key proves the date has passed (or the puzzle is solved)
+            raise SocialLockError("The unlocked key doesn't match this vault.")
         method = method or self.method
         prev = self.previous
         if prev.path.exists():  # an even older one: kept as an archive (with its own copies), never deleted
