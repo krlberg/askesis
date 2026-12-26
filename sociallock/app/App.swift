@@ -89,7 +89,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.start()
-        model.authenticate()
     }
 
     // Nothing needs to run in the background: closing the window quits. Date reminders are scheduled with

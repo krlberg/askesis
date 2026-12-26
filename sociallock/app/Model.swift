@@ -2,6 +2,7 @@
 
 import AppKit
 import LocalAuthentication
+import LocalAuthenticationEmbeddedUI
 import SwiftUI
 
 @MainActor
@@ -22,20 +23,24 @@ final class AppModel: ObservableObject {
     @Published var addingAccount = false
     @Published var editingAccount: String?
     @Published var askStartOver = false
-    /// Touch ID (or the Mac's password) opens the app, like the Passwords app. 
+    /// Touch ID (or the Mac's password) opens the app, like the Passwords app.
     @Published var unlocked = false
     @Published var protecting: ProtectTarget?
-    @Published var recovering = false
+    @Published var recovering = false { didSet { if oldValue && !recovering { listen() } } }
     @Published var merging = false
     /// Goes up every time Askesis locks, so an unlock that was still running can't open it afterwards.
     private var lockCount = 0
     private var vaultKey: Data?      // only while unlocked
     private var headers: [[String: Any]] = []
-    /// Between pressing Unlock and the window opening: getting ready, then waiting for your finger.
+    /// Before the window opens: getting ready, then waiting for your finger.
     enum Asking { case no, starting, slow, touch }
     @Published var asking = Asking.no
-    private var touchPrompt: LAContext?
-    private var askAgain = false
+    @Published private(set) var touchView: LAAuthenticationView?  // waits for a finger, on the lock screen itself
+    @Published private(set) var canTouch = AppModel.touchWorks()
+    private var prompt: LAContext?
+    private var promptIsDialog = false  // macOS's own window, over everything
+    private var askPassword = false     // that window is next, once what's asking now is put away
+    private var away = false            // the screen is locked or off
     private var lockTimer: Timer?
     @Published var authFailed = false
     @Published var resealing: String?
@@ -155,22 +160,60 @@ final class AppModel: ObservableObject {
             }
         }
         poller?.tolerance = 10
+        let workspace = NSWorkspace.shared.notificationCenter, system = DistributedNotificationCenter.default()
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.lock() }
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.away = true; self?.lock() }
             }
         }
-        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.lock() }
+        system.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.away = true; self?.lock() }
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in if !Self.screenLocked() { self?.cameBack() } }  // else it's the Mac's own lock screen that needs the finger
+            }
+        }
+        system.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.cameBack() }
+        }
+        workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            Task { @MainActor in self?.otherAppCame(app) }
         }
         authenticate()  // first in line, so nothing else holds up Touch ID
         Task { await refresh() }
     }
 
-    /// Touch ID (or the Mac's password). With protection set up, that's what makes the Secure Enclave release the
-    /// vault key, so there's no way around it; before that, it only opens the window.
-    func authenticate() {
+    // MARK: unlocking
+
+    /// Whether Touch ID can be used right now. Not with the lid closed, without a sensor, or after too many wrong fingers.
+    private static func touchWorks() -> Bool {
+        !isDemo && LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+    }
+
+    private static func screenLocked() -> Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    /// Someone is in front of Askesis, not of another app or the Mac's own lock screen.
+    private var inFront: Bool { isDemo || (NSApp.isActive && !away) }
+
+    /// Waits for a finger while Askesis is in front, inside its own window. It never opens macOS's password window: that
+    /// one covers every other app, so it only comes when you ask for it (`passwordPressed`).
+    private func listen() {
+        guard started, !unlocked, !authFailed, !recovering, inFront else { return }
+        authenticate()
+    }
+
+    /// Touch ID in the window, or with `dialog` macOS's own window, which also takes the Mac's password. With protection
+    /// set up, that's what makes the Secure Enclave release the vault key, so there's no way around it; before that, it
+    /// only opens the window.
+    private func authenticate(dialog: Bool = false) {
         guard !unlocked, asking == .no, bridge.isRunning else { return }
+        canTouch = Self.touchWorks()
+        guard dialog || canTouch || isDemo else { return }
+        let inWindow = canTouch && !dialog
         asking = .starting
         let count = lockCount
         Task {
@@ -180,47 +223,88 @@ final class AppModel: ObservableObject {
         Task {
             defer {
                 asking = .no
-                touchPrompt = nil
-                if askAgain { askAgain = false; authenticate() }
+                prompt = nil
+                touchView = nil
+                if askPassword { askPassword = false; authenticate(dialog: true) } else { listen() }
             }
             do {
                 let r = try await keyFiles()
+                guard count == lockCount, inFront, !askPassword else { return }  // you went elsewhere in the meantime
                 headers = r.headers
+                if r.state != "none", r.device == nil { authFailed = true; recovering = true; return }  // a new Mac
                 let ctx = LAContext()
                 ctx.localizedReason = "open your passwords"
+                if inWindow { touchView = LAAuthenticationView(context: ctx, controlSize: .regular) }  // from here on, ctx asks in there
+                prompt = ctx
+                promptIsDialog = !inWindow
                 asking = .touch
-                touchPrompt = ctx
-                if r.state == "none" {
-                    if !isDemo {
-                        guard try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "open your passwords") else { throw CryptError(message: "") }
+                if let device = r.device, r.state != "none" {
+                    if inWindow {
+                        guard try await ctx.evaluateAccessControl(DeviceKey.access(), operation: .useKeyKeyExchange, localizedReason: "open your passwords") else { throw CryptError(message: "") }
                     }
-                } else {
-                    guard let device = r.device else { authFailed = false; recovering = true; return }  // a new Mac
                     let key = try await Task.detached { try DeviceKey.open(device, context: ctx) }.value
-                    guard count == lockCount else { return }
+                    guard count == lockCount, !unlocked else { return }
                     try await callStatus("unlock", ["key": key.base64EncodedString()])
                     guard count == lockCount else { return }  // lock() has already told the engine to forget it
                     vaultKey = key
+                } else if !isDemo {
+                    let policy: LAPolicy = inWindow ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
+                    guard try await ctx.evaluatePolicy(policy, localizedReason: "open your passwords") else { throw CryptError(message: "") }
                 }
-                guard count == lockCount else { return }
+                guard count == lockCount, !unlocked else { return }
                 opensNow()
                 if let all = try? await keyFiles(all: true).headers { headers = all }
             } catch let e as BridgeError {
                 authFailed = true
                 show(e.message, bad: true, title: "Askesis Couldn't Unlock")
             } catch {
-                authFailed = true  // cancelled, or no match: the lock screen offers to try again
+                let e = error as NSError
+                let code = e.domain == LAError.errorDomain ? LAError.Code(rawValue: e.code) : nil
+                // Put away by Askesis, or you pressed Cancel in macOS's window: that's no failure.
+                if code == .appCancel || (!inWindow && code == .userCancel) { return }
+                canTouch = Self.touchWorks()
+                authFailed = true  // no match: the lock screen offers to try again
             }
         }
     }
 
-    /// The Unlock button: always does something. If the Touch ID window got lost behind another one, it asks again.
+    /// Takes away whatever is asking, in the window or over it.
+    private func putAwayPrompt() {
+        askPassword = false
+        prompt?.invalidate()
+    }
+
+    /// The Unlock button.
     func unlockPressed() {
-        if asking == .touch, let touchPrompt { askAgain = true; touchPrompt.invalidate() } else { authenticate() }
+        guard canTouch || isDemo else { return passwordPressed() }
+        away = false
+        authFailed = false
+        authenticate()
+    }
+
+    /// macOS's own window, which takes the Mac's password. If it's already up but got lost behind something, it comes again.
+    func passwordPressed() {
+        away = false
+        authFailed = false
+        if asking == .no { authenticate(dialog: true) } else { askPassword = true; prompt?.invalidate() }
+    }
+
+    /// Another app came to the front. macOS's window would stay over it, so it goes. (It counts as an app too, but
+    /// not a regular one, so its own arrival doesn't put it away.)
+    private func otherAppCame(_ app: NSRunningApplication?) {
+        guard let app, app.activationPolicy == .regular, app != .current, prompt == nil || promptIsDialog else { return }
+        putAwayPrompt()
+    }
+
+    /// The Mac is awake and unlocked again.
+    private func cameBack() {
+        away = false
+        listen()
     }
 
     private func opensNow() {
         withAnimation(.smooth(duration: 0.3)) { unlocked = true }
+        putAwayPrompt()  // the recovery key got here first
         authFailed = false
         recovering = false
         openTried = []
@@ -325,6 +409,8 @@ final class AppModel: ObservableObject {
     func lock() {
         lockCount += 1
         lockTimer?.invalidate()
+        putAwayPrompt()
+        authFailed = false
         unlocked = false
         vaultKey = nil
         opened = [:]
@@ -333,16 +419,19 @@ final class AppModel: ObservableObject {
         merging = false
         lockScene = nil
         Task { try? await callStatus("lock") }
+        listen()  // still in front: a finger opens it again
     }
 
     func appResigned() {
+        if !promptIsDialog { putAwayPrompt() }  // a finger is meant for the app in front (macOS's window takes the front itself)
         lockTimer?.invalidate()
         lockTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in Task { @MainActor in self?.lock() } }
     }
     func appActivated() {
         lockTimer?.invalidate()
         if unlocked && lockFlow == nil { Task { await refresh(quiet: true) } }
-        if started && !unlocked && !authFailed && !recovering { authenticate() }
+        if away, !Self.screenLocked() { away = false }
+        listen()
     }
 
     private var stopping = false

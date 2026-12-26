@@ -1,5 +1,6 @@
 // Askesis: the window. One calm page: how long is left, what to do next, the accounts, where it's saved.
 
+import LocalAuthenticationEmbeddedUI
 import SwiftUI
 
 // MARK: - Root
@@ -1059,24 +1060,55 @@ struct ResealSheet: View {
     }
 }
 
-/// Askesis opens locked: Touch ID (or the Mac's password) first, like the Passwords app.
+/// Askesis opens locked: Touch ID (or the Mac's password) first, like the Passwords app. The finger is asked for right here.
 struct LockScreen: View {
     @EnvironmentObject var model: AppModel
 
     private var text: String {
         if model.asking == .slow { return "Still getting ready. If macOS asks for permission, choose Allow." }
+        guard model.canTouch else { return "Unlock with your Mac's password." }
         return model.authFailed ? "Not unlocked. Try again, or use your Mac's password." : "Unlock with Touch ID or your Mac's password."
     }
+
+    private var gettingReady: Bool { model.asking == .starting || model.asking == .slow }
 
     var body: some View {
         Poster(title: "Askesis Is Locked", text: text) {
             Portrait(size: 250, asleep: true)
         } actions: {
-            Button(model.asking == .starting || model.asking == .slow ? "Unlocking…" : "Unlock") { model.unlockPressed() }
-                .buttonStyle(.shaded).controlSize(.large)
-                .keyboardShortcut(.defaultAction)
+            if model.canTouch, !model.authFailed {
+                TouchSpot(view: model.touchView)
+                Button("Use Password…") { model.passwordPressed() }.buttonStyle(.underlined).keyboardShortcut(.defaultAction)
+            } else {
+                Button(gettingReady ? "Unlocking…" : model.authFailed ? "Try Again" : "Unlock") { model.unlockPressed() }
+                    .buttonStyle(.shaded).controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+                if model.canTouch { Button("Use Password…") { model.passwordPressed() }.buttonStyle(.underlined) }
+            }
             if model.status?.protection.state == "locked" { Button("Use Recovery Key…") { model.recovering = true }.buttonStyle(.underlined) }
         }
         .background(alignment: .bottom) { Sea() }
+    }
+}
+
+/// Apple's Touch ID sign while it waits for a finger. While Askesis is behind another app nothing waits, and a drawn one keeps its place.
+private struct TouchSpot: View {
+    let view: LAAuthenticationView?
+
+    var body: some View {
+        ZStack {
+            if let view {
+                Hosted(view: view).id(ObjectIdentifier(view))
+            } else {
+                MarkView(mark: .touch, size: 44).opacity(0.35).accessibilityHidden(true)
+            }
+        }
+        .frame(width: 64, height: 64)
+    }
+
+    private struct Hosted: NSViewRepresentable {
+        let view: LAAuthenticationView
+        func makeNSView(context: Context) -> LAAuthenticationView { view }
+        func updateNSView(_ v: LAAuthenticationView, context: Context) {}
     }
 }
